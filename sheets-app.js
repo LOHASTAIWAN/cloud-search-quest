@@ -70,6 +70,11 @@ class SoundEngine {
     this.tone(659.25, 0.11, 'triangle', 0.14, 0.09);
     this.tone(783.99, 0.18, 'triangle', 0.14, 0.18);
   }
+  correctHard() {
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
+      this.tone(f, 0.18, 'triangle', 0.15, i * 0.07);
+    });
+  }
   wrong() {
     this.tone(220, 0.14, 'sawtooth', 0.1, 0);
     this.tone(165, 0.2, 'sawtooth', 0.1, 0.13);
@@ -93,7 +98,7 @@ function toggleSound() {
 // ============================================================================
 window.changeTheme = function(theme) {
   document.body.setAttribute('data-theme', theme);
-  localStorage.setItem('cybercloud_theme', theme);
+  localStorage.setItem('sheetmaster_theme', theme);
   document.querySelectorAll('.theme-pill').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-theme-btn') === theme);
   });
@@ -187,7 +192,7 @@ function getStudentRecord(student) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  const savedTheme = localStorage.getItem('cybercloud_theme') || 'cyber';
+  const savedTheme = localStorage.getItem('sheetmaster_theme') || 'fresh';
   document.body.setAttribute('data-theme', savedTheme);
   document.querySelectorAll('.theme-pill').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-theme-btn') === savedTheme);
@@ -204,18 +209,23 @@ document.addEventListener('DOMContentLoaded', async () => {
       populateClassSelects();
     }
   } catch (err) {
-    console.warn('無法載入 students.json，可使用訪客模式體驗', err);
+    console.warn('無法載入 students.json', err);
   }
 
-  // 恢復登入階段（若有）
+  // 恢復正式學生登入階段（嚴格排除舊訪客工作階段）
   try {
     const sessRaw = sessionStorage.getItem(STORAGE_KEY_SESSION);
     if (sessRaw) {
-      appState.currentStudent = JSON.parse(sessRaw);
-      updateStudentBadge();
-      showScreen('lobbyScreen');
-      renderLobby();
-      return;
+      const parsed = JSON.parse(sessRaw);
+      if (parsed && !parsed.isGuest) {
+        appState.currentStudent = parsed;
+        updateStudentBadge();
+        showScreen('lobbyScreen');
+        renderLobby();
+        return;
+      } else {
+        sessionStorage.removeItem(STORAGE_KEY_SESSION);
+      }
     }
   } catch (e) {}
 
@@ -258,7 +268,7 @@ window.handleStudentLogin = function() {
   );
 
   if (!matched) {
-    errBox.textContent = '❌ 查無此學生資料，請核對班級、座號、姓名與學號是否與學校名條完全一致（或點下方「訪客模式」快速體驗）。';
+    errBox.textContent = '❌ 查無此學生資料，請核對班級、座號、姓名與正式學號是否與學校 115 級名條完全一致。';
     errBox.classList.remove('hidden');
     sfx.wrong();
     return;
@@ -274,27 +284,6 @@ window.handleStudentLogin = function() {
   showScreen('lobbyScreen');
   renderLobby();
   showToast(`歡迎 ${matched.class} ${matched.name} 進入試算表特訓營！`);
-};
-
-window.handleGuestLogin = function() {
-  const guestName = prompt('請輸入顯示名稱（例如：701 王小明，或直接按確定使用「訪客特工」）：', '試算表訪客特工');
-  if (guestName === null) return;
-  const cleanName = guestName.trim() || '試算表訪客特工';
-  appState.currentStudent = {
-    class: '訪客體驗',
-    seat: 0,
-    studentId: 'GUEST_' + cleanName,
-    name: cleanName,
-    isGuest: true
-  };
-  sessionStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(appState.currentStudent));
-  getStudentRecord(appState.currentStudent);
-  saveRecords();
-  updateStudentBadge();
-  sfx.correct();
-  showScreen('lobbyScreen');
-  renderLobby();
-  showToast(`已以「${cleanName}」進入 15 關任務大廳！`);
 };
 
 function updateStudentBadge() {
@@ -1461,10 +1450,14 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
 
   const earned = isCorrect ? (appState.usedHint ? 10 : 20) : 0;
   if (isCorrect) {
-    sfx.correct();
+    const isHard = q.difficulty === 'hard';
+    if (isHard) sfx.correctHard();
+    else sfx.correct();
     appState.combo++;
     if (appState.combo > appState.maxCombo) appState.maxCombo = appState.combo;
     appState.liveScore += earned;
+    // 通過每一題即刻觸發依難度分級之綵帶＋愛心＋鼓勵畫面！
+    triggerQuestionCelebration(q, earned, appState.combo);
   } else {
     sfx.wrong();
     appState.combo = 0;
@@ -1532,7 +1525,10 @@ function concludeStage() {
   saveRecords();
 
   const remaining = Math.max(0, MAX_STAGE_ATTEMPTS - st.attempts);
-  if (score >= 80) { sfx.fanfare(); launchConfetti(); }
+  if (score >= 60) {
+    sfx.fanfare();
+    triggerStageCelebration(stage, score);
+  }
 
   document.getElementById('resultStageTitle').textContent = `第 ${stage.stageNum} 關：${stage.title}`;
   const matrixHtml = appState.stageResults.map((r, i) => {
@@ -1759,43 +1755,187 @@ window.importBackupJSON = function(e) {
 };
 
 // ============================================================================
-// 15. 過關煙火彩帶動畫
+// 15. 過關與答對每一題：綵帶・愛心・鼓勵畫面（依難度分級呈現）
 // ============================================================================
-function launchConfetti() {
+const EASY_CHEERS = [
+  { emoji: '💖🎀✨', headline: '太棒了！穩穩得分！', sub: '基礎觀念超扎實，送你滿滿愛心與綵帶！' },
+  { emoji: '🧋💗🌟', headline: '奶茶級順滑操作！', sub: '一次就抓到重點，繼續往下一題邁進！' },
+  { emoji: '🌸❤️🎉', headline: '好厲害！完全正確！', sub: '小試算表難不倒你，老師給你一個大讚！' },
+  { emoji: '💝✨🎊', headline: '漂亮！觀念一百分！', sub: '這個節奏太讚了，保持手感衝高分！' }
+];
+
+const HARD_CHEERS = [
+  { emoji: '🔥👑💖', headline: '神級實作！難題秒殺！', sub: '高難度進階挑戰完美通關，全場綵帶為你綻放！' },
+  { emoji: '🏆❤️‍🔥🎆', headline: '超級試算表大師誕生！', sub: '這題進階實作超強，送上雙倍愛心煙火與金綵帶！' },
+  { emoji: '⚡💎💗', headline: '極限神操作！PERFECT！', sub: '連高難度實戰都輕鬆拿下，實力根本學霸等級！' },
+  { emoji: '🌟💖🎊', headline: '太猛啦！進階破關成功！', sub: '公式與操作零失誤，獲得老師專屬愛心榮譽勳章！' }
+];
+
+let celebHideTimer = null;
+
+function showCelebrationCard({ tierClass, pillText, emoji, headline, sub, heartCount }) {
+  const overlay = document.getElementById('celebrateOverlay');
+  if (!overlay) return;
+  clearTimeout(celebHideTimer);
+
+  const heartSymbols = ['❤️', '💖', '💗', '💛', '✨', '🎀', '💕'];
+  const heartsHtml = Array.from({ length: heartCount }, (_, i) => {
+    const left = 6 + Math.round((i / Math.max(1, heartCount - 1)) * 88);
+    const top = 25 + Math.round(Math.random() * 50);
+    const dx = Math.round((Math.random() - 0.5) * 70);
+    const delay = (Math.random() * 0.45).toFixed(2);
+    const sym = heartSymbols[i % heartSymbols.length];
+    return `<span class="celeb-float-heart" style="left:${left}%;top:${top}%;--dx:${dx}px;animation-delay:${delay}s;">${sym}</span>`;
+  }).join('');
+
+  overlay.innerHTML = `
+    <div class="celebrate-card ${tierClass}">
+      <div class="celeb-hearts-burst">${heartsHtml}</div>
+      <div class="celeb-tier-pill">${escapeHtml(pillText)}</div>
+      <div class="celeb-emoji-row">${emoji}</div>
+      <div class="celeb-headline">${escapeHtml(headline)}</div>
+      <div class="celeb-subtext">${escapeHtml(sub)}</div>
+    </div>
+  `;
+  overlay.classList.remove('hidden');
+  celebHideTimer = setTimeout(() => {
+    overlay.classList.add('hidden');
+    overlay.innerHTML = '';
+  }, 2250);
+}
+
+function triggerQuestionCelebration(q, earnedPts, combo) {
+  const isHard = q.difficulty === 'hard';
+  const pool = isHard ? HARD_CHEERS : EASY_CHEERS;
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  const comboTxt = combo >= 2 ? `・🔥 連擊 x${combo}` : '';
+
+  showCelebrationCard({
+    tierClass: isHard ? 'celebrate-hard' : 'celebrate-easy',
+    pillText: isHard
+      ? `🔥 進階難題挑戰成功！+${earnedPts} 分${comboTxt}`
+      : `✨ 基礎核心通關！+${earnedPts} 分${comboTxt}`,
+    emoji: pick.emoji,
+    headline: pick.headline,
+    sub: pick.sub,
+    heartCount: isHard ? 12 : 6
+  });
+
+  launchCelebrationParticles(isHard ? 'hard' : 'easy');
+}
+
+function triggerStageCelebration(stage, score) {
+  const isPerfect = score === 100;
+  const isGreat = score >= 80;
+  showCelebrationCard({
+    tierClass: isPerfect ? 'celebrate-stage' : (isGreat ? 'celebrate-hard' : 'celebrate-easy'),
+    pillText: isPerfect
+      ? `👑 第 ${stage.stageNum} 關 100 分滿分傳說！`
+      : isGreat
+      ? `🏆 第 ${stage.stageNum} 關 優秀過關（${score} 分）`
+      : `🌟 第 ${stage.stageNum} 關 挑戰成功（${score} 分）`,
+    emoji: isPerfect ? '👑💖🎆🎀' : (isGreat ? '🏆💗🎊' : '🌸💕✨'),
+    headline: isPerfect ? '全題滿分！你是真正的試算表神手！' : isGreat ? '太讚了！實力超群順利過關！' : '成功過關！繼續累積戰力！',
+    sub: `已完成「${stage.title}」，滿滿愛心與綵帶獻給你！`,
+    heartCount: isPerfect ? 16 : (isGreat ? 10 : 6)
+  });
+
+  launchCelebrationParticles(isPerfect ? 'stage_perfect' : (isGreat ? 'hard' : 'easy'));
+}
+
+function drawHeartShape(ctx, size) {
+  const s = size * 0.65;
+  ctx.beginPath();
+  ctx.moveTo(0, s * 0.35);
+  ctx.bezierCurveTo(-s, -s * 0.45, -s * 1.15, s * 0.85, 0, s * 1.35);
+  ctx.bezierCurveTo(s * 1.15, s * 0.85, s, -s * 0.45, 0, s * 0.35);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawStarShape(ctx, r) {
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const rad = (i % 2 === 0) ? r : r * 0.38;
+    const ang = (Math.PI * i) / 4;
+    const x = Math.cos(ang) * rad;
+    const y = Math.sin(ang) * rad;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function launchCelebrationParticles(tier = 'easy') {
   const canvas = document.getElementById('confettiCanvas');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
-  const colors = ['#34d399', '#38bdf8', '#fbbf24', '#f472b6', '#a78bfa'];
+
+  const isBig = tier === 'hard' || tier === 'stage_perfect';
+  const count = tier === 'stage_perfect' ? 140 : (tier === 'hard' ? 105 : 58);
+  const palette = tier === 'easy'
+    ? ['#fb7185', '#f472b6', '#34d399', '#fbbf24', '#38bdf8', '#f9a8d4']
+    : ['#f43f5e', '#ec4899', '#f59e0b', '#10b981', '#38bdf8', '#a855f7', '#fde047'];
+
   const ps = [];
-  for (let i = 0; i < 85; i++) {
+  for (let i = 0; i < count; i++) {
+    const shapeRoll = Math.random();
+    const kind = shapeRoll < 0.36 ? 'heart' : (shapeRoll < 0.78 ? 'ribbon' : 'star');
+    const fromBurst = isBig && i < count * 0.42;
+    const cx = fromBurst ? canvas.width * (i % 2 === 0 ? 0.25 : 0.75) : canvas.width * Math.random();
+    const cy = fromBurst ? canvas.height * 0.36 : (-25 - Math.random() * 180);
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 2.5 + Math.random() * 5.8;
+
     ps.push({
-      x: canvas.width * Math.random(),
-      y: -20 - Math.random() * 140,
-      vx: (Math.random() - 0.5) * 4,
-      vy: 3 + Math.random() * 4.5,
-      size: 6 + Math.random() * 6,
+      kind,
+      x: cx,
+      y: cy,
+      vx: fromBurst ? Math.cos(angle) * speed : (Math.random() - 0.5) * 3.4,
+      vy: fromBurst ? Math.sin(angle) * speed - 2.2 : (2.6 + Math.random() * 4.2),
+      size: kind === 'ribbon' ? (9 + Math.random() * 9) : (7 + Math.random() * 7),
       rot: Math.random() * Math.PI * 2,
-      vrot: (Math.random() - 0.5) * 0.2,
-      color: colors[i % colors.length],
+      vrot: (Math.random() - 0.5) * 0.18,
+      wave: Math.random() * Math.PI * 2,
+      color: palette[i % palette.length],
       alpha: 1
     });
   }
+
   function step() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     let alive = false;
     ps.forEach(p => {
-      p.x += p.vx; p.y += p.vy; p.rot += p.vrot;
-      if (p.y > canvas.height * 0.75) p.alpha -= 0.025;
-      if (p.alpha > 0 && p.y < canvas.height + 20) {
+      p.wave += 0.14;
+      p.x += p.vx + Math.sin(p.wave) * 0.7;
+      p.y += p.vy;
+      p.vy += isBig ? 0.08 : 0.05;
+      p.rot += p.vrot;
+      if (p.y > canvas.height * 0.72) p.alpha -= 0.022;
+      if (p.alpha > 0 && p.y < canvas.height + 30) {
         alive = true;
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.alpha);
         ctx.translate(p.x, p.y);
         ctx.rotate(p.rot);
         ctx.fillStyle = p.color;
-        ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.6);
+        if (p.kind === 'heart') {
+          drawHeartShape(ctx, p.size);
+        } else if (p.kind === 'star') {
+          drawStarShape(ctx, p.size * 0.7);
+        } else {
+          // 飄舞綵帶（帶波浪彎曲感）
+          ctx.beginPath();
+          ctx.moveTo(-p.size, -3);
+          ctx.quadraticCurveTo(0, -3 + Math.sin(p.wave) * 6, p.size, -3);
+          ctx.lineTo(p.size, 3);
+          ctx.quadraticCurveTo(0, 3 + Math.sin(p.wave) * 6, -p.size, 3);
+          ctx.closePath();
+          ctx.fill();
+        }
         ctx.restore();
       }
     });

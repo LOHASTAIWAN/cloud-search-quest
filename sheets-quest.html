@@ -9,10 +9,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.0.0">
+  <link rel="stylesheet" href="sheets-style.css?v=1.1.0">
 </head>
-<body data-theme="cyber">
+<body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
+  <div id="celebrateOverlay" class="celebrate-overlay hidden" aria-live="polite"></div>
   <div id="toastBox" class="toast-box"></div>
 
   <!-- 頂部導覽列（承襲 115 資訊科技專案設計語彙） -->
@@ -39,13 +40,13 @@
         <!-- 音效切換 -->
         <button id="soundToggleBtn" class="nav-tool-btn" onclick="toggleSound()" title="切換音效">🔊</button>
 
-        <!-- 四種國中生最愛主題切換（與參考專案一致） -->
+        <!-- 四種國中生最愛主題切換（預設 🧋 韓系奶茶清新手帳） -->
         <div class="theme-switcher-box" title="切換網頁視覺風格">
           <div class="theme-pills-group">
-            <button type="button" class="theme-pill active" data-theme-btn="cyber" onclick="changeTheme('cyber')">🎮 電競</button>
+            <button type="button" class="theme-pill" data-theme-btn="cyber" onclick="changeTheme('cyber')">🎮 電競</button>
             <button type="button" class="theme-pill" data-theme-btn="anime" onclick="changeTheme('anime')">✨ 動漫</button>
             <button type="button" class="theme-pill" data-theme-btn="voxel" onclick="changeTheme('voxel')">🧱 方塊</button>
-            <button type="button" class="theme-pill" data-theme-btn="fresh" onclick="changeTheme('fresh')">🧋 奶茶</button>
+            <button type="button" class="theme-pill active" data-theme-btn="fresh" onclick="changeTheme('fresh')">🧋 奶茶</button>
           </div>
         </div>
 
@@ -61,7 +62,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.0 | 2026-12-16 08:45
+          v1.1 | 2026-12-16 09:05
         </div>
       </div>
     </div>
@@ -77,8 +78,7 @@
         </div>
         <h2 class="login-title">試算表特工身分登入</h2>
         <p class="login-subtitle">
-          請輸入學校正式名條資料登入以完整保存 15 關成績與「每關 2 次機會」紀錄；
-          若為老師展示或課後自主練習，也可使用下方「訪客自由體驗」。
+          請如實輸入學校 115 級正式名條資料（班級、座號、姓名、正式學號），系統將驗證身分並完整保存 15 關成績與「每關 2 次機會」紀錄。
         </p>
 
         <div class="login-form">
@@ -110,12 +110,6 @@
 
           <button id="btnDoLogin" class="btn-primary-large" onclick="handleStudentLogin()">
             <i class="fa-solid fa-key"></i> 驗證名條並進入 15 關任務大廳
-          </button>
-
-          <div class="login-divider"><span>或</span></div>
-
-          <button type="button" class="btn-guest-login" onclick="handleGuestLogin()">
-            <i class="fa-solid fa-rocket"></i> 訪客模式快速體驗（免學號・直接試玩 15 關）
           </button>
 
           <div class="login-back-link">
@@ -305,7 +299,7 @@
   </div>
 
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.0.0"></script>
-  <script src="sheets-app.js?v=1.0.0"></script>
+  <script src="sheets-data.js?v=1.1.0"></script>
+  <script src="sheets-app.js?v=1.1.0"></script>
 </body>
 </html>
