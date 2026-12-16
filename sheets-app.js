@@ -1,0 +1,1806 @@
+// ============================================================================
+// SheetMaster 試算表與圖表特工隊 - 核心互動引擎 sheets-app.js (v1.0)
+// 承襲「資訊科技課互動闖關網頁開發」系統設計：
+// 115 級學生名條檢核、4 大主題、15 關 × 5 題、每關 2 次機會、40s/60s 分級限時、
+// 擬真 Google Sheets 實作沙盒、公式列 + F4 鎖定、拖曳配對、步驟排序、SVG 圖表實驗室
+// ============================================================================
+
+const MAX_STAGE_ATTEMPTS = 2;
+const STORAGE_KEY_RECORDS = 'SHEETMASTER_RECORDS_V1';
+const STORAGE_KEY_SESSION = 'SHEETMASTER_SESSION_V1';
+const ADMIN_PASSCODE = 'cyhs116admin';
+
+const appState = {
+  roster: [],
+  currentStudent: null, // { class, seat, studentId, name, isGuest }
+  records: {},          // studentId -> { info, stages: { S01: { attempts, bestScore, lastScore, history:[] } } }
+  soundEnabled: true,
+
+  // 當前關卡作答狀態
+  activeStageIdx: 0,
+  activeQuestions: [],
+  activeQIdx: 0,
+  liveScore: 0,
+  combo: 0,
+  maxCombo: 0,
+  isAnswered: false,
+  usedHint: false,
+  stageStartTime: 0,
+  stageResults: [],
+  currentAttemptNum: 1,
+
+  // 計時器
+  timerInterval: null,
+  autoSkipInterval: null,
+  secondsLeft: 40
+};
+
+// ============================================================================
+// 1. Web Audio API 音效合成器
+// ============================================================================
+class SoundEngine {
+  constructor() { this.ctx = null; }
+  init() {
+    if (!this.ctx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) this.ctx = new Ctx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  tone(freq, dur, type = 'triangle', vol = 0.1, delay = 0) {
+    if (!appState.soundEnabled) return;
+    this.init();
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+  click() { this.tone(620, 0.05, 'triangle', 0.06); }
+  correct() {
+    this.tone(523.25, 0.11, 'triangle', 0.14, 0);
+    this.tone(659.25, 0.11, 'triangle', 0.14, 0.09);
+    this.tone(783.99, 0.18, 'triangle', 0.14, 0.18);
+  }
+  wrong() {
+    this.tone(220, 0.14, 'sawtooth', 0.1, 0);
+    this.tone(165, 0.2, 'sawtooth', 0.1, 0.13);
+  }
+  fanfare() {
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => this.tone(f, 0.18, 'triangle', 0.13, i * 0.09));
+  }
+}
+const sfx = new SoundEngine();
+
+function toggleSound() {
+  appState.soundEnabled = !appState.soundEnabled;
+  const btn = document.getElementById('soundToggleBtn');
+  if (btn) btn.textContent = appState.soundEnabled ? '🔊' : '🔇';
+  showToast(appState.soundEnabled ? '音效已開啟' : '音效已靜音');
+  if (appState.soundEnabled) sfx.click();
+}
+
+// ============================================================================
+// 2. 主題切換、工具函式與初始化
+// ============================================================================
+window.changeTheme = function(theme) {
+  document.body.setAttribute('data-theme', theme);
+  localStorage.setItem('cybercloud_theme', theme);
+  document.querySelectorAll('.theme-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-theme-btn') === theme);
+  });
+  sfx.click();
+};
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function normalizeAnswer(str) {
+  return String(str ?? '')
+    .trim()
+    .replace(/＝/g, '=')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/：/g, ':')
+    .replace(/，/g, ',')
+    .replace(/＄/g, '$')
+    .replace(/\s+/g, '')
+    .toUpperCase();
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('toastBox');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+function showScreen(screenId) {
+  ['loginScreen', 'lobbyScreen', 'quizScreen', 'resultScreen', 'adminScreen'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('hidden', id !== screenId);
+  });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function handleBrandClick() {
+  if (!appState.currentStudent) return;
+  if (!document.getElementById('quizScreen').classList.contains('hidden')) {
+    confirmExitStage();
+  } else {
+    showScreen('lobbyScreen');
+    renderLobby();
+  }
+}
+
+function loadRecords() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_RECORDS);
+    if (raw) appState.records = JSON.parse(raw);
+  } catch (e) { appState.records = {}; }
+}
+
+function saveRecords() {
+  try {
+    localStorage.setItem(STORAGE_KEY_RECORDS, JSON.stringify(appState.records));
+  } catch (e) {}
+}
+
+function getStudentRecord(student) {
+  const id = student.studentId;
+  if (!appState.records[id]) {
+    appState.records[id] = {
+      class: student.class,
+      seat: student.seat,
+      name: student.name,
+      studentId: id,
+      isGuest: !!student.isGuest,
+      stages: {}
+    };
+  }
+  return appState.records[id];
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  const savedTheme = localStorage.getItem('cybercloud_theme') || 'cyber';
+  document.body.setAttribute('data-theme', savedTheme);
+  document.querySelectorAll('.theme-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-theme-btn') === savedTheme);
+  });
+
+  loadRecords();
+  renderReferenceSheetModalContent();
+
+  // 載入 115 級正式名條 (students.json)
+  try {
+    const res = await fetch('students.json');
+    if (res.ok) {
+      appState.roster = await res.json();
+      populateClassSelects();
+    }
+  } catch (err) {
+    console.warn('無法載入 students.json，可使用訪客模式體驗', err);
+  }
+
+  // 恢復登入階段（若有）
+  try {
+    const sessRaw = sessionStorage.getItem(STORAGE_KEY_SESSION);
+    if (sessRaw) {
+      appState.currentStudent = JSON.parse(sessRaw);
+      updateStudentBadge();
+      showScreen('lobbyScreen');
+      renderLobby();
+      return;
+    }
+  } catch (e) {}
+
+  showScreen('loginScreen');
+});
+
+function populateClassSelects() {
+  const classes = [...new Set(appState.roster.map(r => r.class))];
+  ['loginClass', 'adminClassFilter'].forEach(selId => {
+    const sel = document.getElementById(selId);
+    if (!sel) return;
+    classes.forEach(cls => {
+      const opt = document.createElement('option');
+      opt.value = cls;
+      opt.textContent = cls;
+      sel.appendChild(opt);
+    });
+  });
+}
+
+// ============================================================================
+// 3. 學生身分登入與訪客模式
+// ============================================================================
+window.handleStudentLogin = function() {
+  const cls = document.getElementById('loginClass').value.trim();
+  const seat = parseInt(document.getElementById('loginSeat').value, 10);
+  const name = document.getElementById('loginName').value.trim();
+  const sid = document.getElementById('loginId').value.trim();
+  const errBox = document.getElementById('loginErrorMsg');
+
+  if (!cls || isNaN(seat) || !name || !sid) {
+    errBox.textContent = '⚠️ 請完整填寫班級、座號、姓名與正式學號四個欄位！';
+    errBox.classList.remove('hidden');
+    sfx.wrong();
+    return;
+  }
+
+  const matched = appState.roster.find(r =>
+    r.class === cls && Number(r.seat) === seat && r.name === name && String(r.studentId) === sid
+  );
+
+  if (!matched) {
+    errBox.textContent = '❌ 查無此學生資料，請核對班級、座號、姓名與學號是否與學校名條完全一致（或點下方「訪客模式」快速體驗）。';
+    errBox.classList.remove('hidden');
+    sfx.wrong();
+    return;
+  }
+
+  errBox.classList.add('hidden');
+  appState.currentStudent = { ...matched, isGuest: false };
+  sessionStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(appState.currentStudent));
+  getStudentRecord(appState.currentStudent);
+  saveRecords();
+  updateStudentBadge();
+  sfx.correct();
+  showScreen('lobbyScreen');
+  renderLobby();
+  showToast(`歡迎 ${matched.class} ${matched.name} 進入試算表特訓營！`);
+};
+
+window.handleGuestLogin = function() {
+  const guestName = prompt('請輸入顯示名稱（例如：701 王小明，或直接按確定使用「訪客特工」）：', '試算表訪客特工');
+  if (guestName === null) return;
+  const cleanName = guestName.trim() || '試算表訪客特工';
+  appState.currentStudent = {
+    class: '訪客體驗',
+    seat: 0,
+    studentId: 'GUEST_' + cleanName,
+    name: cleanName,
+    isGuest: true
+  };
+  sessionStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(appState.currentStudent));
+  getStudentRecord(appState.currentStudent);
+  saveRecords();
+  updateStudentBadge();
+  sfx.correct();
+  showScreen('lobbyScreen');
+  renderLobby();
+  showToast(`已以「${cleanName}」進入 15 關任務大廳！`);
+};
+
+function updateStudentBadge() {
+  const slot = document.getElementById('studentBadgeSlot');
+  const logoutBtn = document.getElementById('btnLogout');
+  if (appState.currentStudent) {
+    const s = appState.currentStudent;
+    slot.innerHTML = `<span class="student-pill"><i class="fa-solid fa-user-astronaut"></i> ${escapeHtml(s.class)} ${s.seat ? s.seat + '號 ' : ''}${escapeHtml(s.name)}</span>`;
+    logoutBtn.classList.remove('hidden');
+  } else {
+    slot.innerHTML = '';
+    logoutBtn.classList.add('hidden');
+  }
+}
+
+window.logoutStudent = function() {
+  if (!confirm('確定要登出並切換學生身分嗎？')) return;
+  stopTimers();
+  appState.currentStudent = null;
+  sessionStorage.removeItem(STORAGE_KEY_SESSION);
+  updateStudentBadge();
+  showScreen('loginScreen');
+};
+
+// ============================================================================
+// 4. 15 關任務大廳渲染（含每關最多 2 次機會檢核）
+// ============================================================================
+function renderLobby() {
+  const grid = document.getElementById('stagesGrid');
+  if (!grid || !appState.currentStudent) return;
+  const rec = getStudentRecord(appState.currentStudent);
+
+  let clearedCount = 0;
+  let totalScoreSum = 0;
+  let attemptedStages = 0;
+
+  grid.innerHTML = '';
+  SHEETS_STAGES.forEach((stage, idx) => {
+    const st = rec.stages[stage.stageId] || { attempts: 0, bestScore: null, lastScore: null, history: [] };
+    const remaining = Math.max(0, MAX_STAGE_ATTEMPTS - st.attempts);
+    const exhausted = remaining <= 0;
+
+    if (st.bestScore !== null && st.bestScore >= 60) clearedCount++;
+    if (st.bestScore !== null) {
+      totalScoreSum += st.bestScore;
+      attemptedStages++;
+    }
+
+    const chanceCls = remaining === 2 ? 'chance-2' : remaining === 1 ? 'chance-1' : 'chance-0';
+    const chanceText = remaining > 0 ? `剩餘 ${remaining} / ${MAX_STAGE_ATTEMPTS} 次機會` : '已用完 2 次機會';
+    const scoreText = st.bestScore !== null ? `${st.bestScore} 分` : '尚未挑戰';
+
+    const card = document.createElement('div');
+    card.className = `stage-card ${exhausted ? 'exhausted' : ''}`;
+    card.innerHTML = `
+      <div class="stage-card-top">
+        <span class="stage-badge">第 ${stage.stageNum} / 15 關</span>
+        <span class="stage-skill-tag">${escapeHtml(stage.skillRef)}</span>
+      </div>
+      <div class="stage-title-row">
+        <div class="stage-icon-box"><i class="fa-solid ${stage.icon}"></i></div>
+        <h3 class="stage-title">${escapeHtml(stage.title)}</h3>
+      </div>
+      <p class="stage-desc">${escapeHtml(stage.subtitle)}</p>
+      <div class="stage-meta-row">
+        <span>最佳成績：<strong style="color:var(--emerald-glow);">${scoreText}</strong></span>
+        <span class="chance-badge ${chanceCls}">${chanceText}</span>
+      </div>
+      <button class="start-stage-btn" ${exhausted ? 'disabled' : ''} onclick="startStage(${idx})">
+        ${exhausted
+          ? '<i class="fa-solid fa-lock"></i> 本關 2 次機會已用畢'
+          : `<i class="fa-solid fa-play"></i> ${st.attempts === 0 ? '開始第 1 次挑戰' : '使用最後第 2 次機會'}（5 題隨機）`
+        }
+      </button>
+    `;
+    grid.appendChild(card);
+  });
+
+  document.getElementById('lobbyClearedCount').textContent = `${clearedCount} / 15`;
+  const avg = attemptedStages > 0 ? Math.round(totalScoreSum / 15) : 0;
+  document.getElementById('lobbyAvgScore').textContent = `${avg} 分`;
+}
+
+// ============================================================================
+// 5. 開始關卡（強制檢查 2 次機會、題目隨機洗牌、記錄本次挑戰）
+// ============================================================================
+window.startStage = function(stageIdx) {
+  const stage = SHEETS_STAGES[stageIdx];
+  if (!stage || !appState.currentStudent) return;
+  const rec = getStudentRecord(appState.currentStudent);
+  if (!rec.stages[stage.stageId]) {
+    rec.stages[stage.stageId] = { attempts: 0, bestScore: null, lastScore: null, history: [] };
+  }
+  const st = rec.stages[stage.stageId];
+
+  if (st.attempts >= MAX_STAGE_ATTEMPTS) {
+    sfx.wrong();
+    showToast('⚠️ 本關 2 次機會已用畢！如需重測請洽老師於後台解鎖。');
+    return;
+  }
+
+  // 立即扣抵 1 次機會（防重整洗分）
+  st.attempts += 1;
+  saveRecords();
+
+  appState.activeStageIdx = stageIdx;
+  appState.currentAttemptNum = st.attempts;
+  appState.activeQuestions = shuffleArray(stage.questions).map(q => ({ ...q }));
+  appState.activeQIdx = 0;
+  appState.liveScore = 0;
+  appState.combo = 0;
+  appState.maxCombo = 0;
+  appState.stageStartTime = Date.now();
+  appState.stageResults = [];
+
+  sfx.click();
+  showScreen('quizScreen');
+  renderQuestion();
+};
+
+window.confirmExitStage = function() {
+  if (confirm('確定要中途離開本關嗎？請注意：本次挑戰機會已被計入（每關僅有 2 次機會）。')) {
+    stopTimers();
+    showScreen('lobbyScreen');
+    renderLobby();
+  }
+};
+
+// ============================================================================
+// 6. 倒數計時器（簡易 40 秒 / 難度高 60 秒）
+// ============================================================================
+function stopTimers() {
+  if (appState.timerInterval) { clearInterval(appState.timerInterval); appState.timerInterval = null; }
+  if (appState.autoSkipInterval) { clearInterval(appState.autoSkipInterval); appState.autoSkipInterval = null; }
+}
+
+function startTimer(durationSec, isHard) {
+  stopTimers();
+  appState.secondsLeft = durationSec;
+  const lbl = document.getElementById('timerDifficultyLabel');
+  const txt = document.getElementById('questionTimerText');
+  const bar = document.getElementById('questionTimerBar');
+
+  lbl.innerHTML = isHard
+    ? `<i class="fa-solid fa-stopwatch"></i> <strong>進階實作題・限時 ${durationSec} 秒</strong>（逾時自動揭曉解答）`
+    : `<i class="fa-solid fa-stopwatch"></i> <strong>基礎核心題・限時 ${durationSec} 秒</strong>（逾時自動揭曉解答）`;
+  txt.textContent = `${durationSec}s`;
+  txt.className = 'timer-countdown';
+  bar.style.width = '100%';
+  bar.className = 'timer-progress-fill';
+
+  appState.timerInterval = setInterval(() => {
+    if (appState.isAnswered) { stopTimers(); return; }
+    appState.secondsLeft--;
+    const left = appState.secondsLeft;
+    const pct = Math.max(0, (left / durationSec) * 100);
+    txt.textContent = `${left}s`;
+    bar.style.width = `${pct}%`;
+
+    if (left <= 6) {
+      txt.className = 'timer-countdown danger';
+      bar.className = 'timer-progress-fill danger';
+    } else if (left <= 12) {
+      txt.className = 'timer-countdown warning';
+      bar.className = 'timer-progress-fill warning';
+    }
+
+    if (left <= 0) {
+      stopTimers();
+      handleTimeout(appState.activeQuestions[appState.activeQIdx]);
+    }
+  }, 1000);
+}
+
+function handleTimeout(q) {
+  if (appState.isAnswered) return;
+  appState.isAnswered = true;
+  appState.combo = 0;
+  sfx.wrong();
+  appState.stageResults.push({ qId: q.id, type: q.type, correct: false, score: 0, usedHint: appState.usedHint, timeout: true });
+  updateQuizHud();
+
+  const fb = document.getElementById('feedbackArea');
+  fb.className = 'feedback-box error-feedback';
+  fb.classList.remove('hidden');
+  fb.innerHTML = `
+    <div class="feedback-header">
+      <span>⏰ 作答時間到（限時 ${q.timeLimit} 秒）！本題 0 分</span>
+    </div>
+    <div><strong>正確解答：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
+    <div class="explanation-content"><strong>【觀念解析】：</strong>${escapeHtml(q.explanation)}</div>
+    <div id="timeoutNotice" style="margin-top:8px;font-size:0.84rem;color:#fca5a5;">⏳ 5 秒後自動前往下一題...</div>
+    <button class="next-q-btn" onclick="nextQuestion()">立即前進下一題 ➔</button>
+  `;
+  let sec = 5;
+  appState.autoSkipInterval = setInterval(() => {
+    sec--;
+    const n = document.getElementById('timeoutNotice');
+    if (n) n.textContent = `⏳ ${sec} 秒後自動前往下一題...`;
+    if (sec <= 0) { stopTimers(); nextQuestion(); }
+  }, 1000);
+  fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+// ============================================================================
+// 7. 題目渲染引擎（6 種多元實作互動題型）
+// ============================================================================
+function getTypeLabel(type) {
+  const map = {
+    sheet_click: '🖱️ 試算表實際操作',
+    sheet_formula: '🧮 試算表公式實作',
+    drag_match: '🧲 拖曳配對挑戰',
+    order: '🧩 操作步驟排列',
+    fill_blank: '✍️ 關鍵數據／指令填空',
+    chart_lab: '📊 圖表實戰實驗室'
+  };
+  return map[type] || '🎯 實戰題';
+}
+
+function updateQuizHud() {
+  const stage = SHEETS_STAGES[appState.activeStageIdx];
+  document.getElementById('activeStageBadge').textContent = `第 ${stage.stageNum} 關`;
+  document.getElementById('activeStageTitle').textContent = stage.title;
+  document.getElementById('questionProgressText').textContent = `第 ${appState.activeQIdx + 1} / ${appState.activeQuestions.length} 題`;
+  document.getElementById('hudAttemptNum').textContent = appState.currentAttemptNum;
+  document.getElementById('liveScoreDisplay').textContent = appState.liveScore;
+  document.getElementById('comboDisplay').textContent = appState.combo;
+  const pct = ((appState.activeQIdx + 1) / appState.activeQuestions.length) * 100;
+  document.getElementById('progressBarFill').style.width = `${pct}%`;
+}
+
+function renderQuestion() {
+  stopTimers();
+  appState.isAnswered = false;
+  appState.usedHint = false;
+  const q = appState.activeQuestions[appState.activeQIdx];
+  const isHard = q.difficulty === 'hard';
+
+  updateQuizHud();
+
+  const promptHtml = escapeHtml(q.prompt).replace(/\[BLANK\]/g, '<span class="cloze-blank">【 ？ 填空 】</span>');
+  const container = document.getElementById('questionContainer');
+  container.innerHTML = `
+    <div class="question-tag-row">
+      <span class="q-type-badge">${getTypeLabel(q.type)}</span>
+      <span class="q-diff-badge ${isHard ? 'diff-hard' : 'diff-easy'}">
+        ${isHard ? '🔥 進階實作（60 秒）' : '⚡ 基礎核心（40 秒）'}
+      </span>
+      <span style="font-size:0.78rem;color:var(--text-muted);margin-left:auto;">每題 20 分（看提示得 10 分）</span>
+    </div>
+    <div class="scenario-box">
+      <div class="scenario-title">📌 課堂實作情境：</div>
+      <div>${escapeHtml(q.scenario)}</div>
+    </div>
+    <div class="prompt-box">
+      <div class="prompt-title">🎯 本題操作任務：</div>
+      <div class="prompt-content">${promptHtml}</div>
+    </div>
+    <div id="interactiveArea"></div>
+    <div id="hintBarSlot"></div>
+    <div id="hintArea" class="hint-box hidden"></div>
+    <div id="feedbackArea" class="feedback-box hidden"></div>
+  `;
+
+  const area = document.getElementById('interactiveArea');
+  if (q.type === 'sheet_click') renderSheetClickWidget(area, q);
+  else if (q.type === 'sheet_formula') renderSheetFormulaWidget(area, q);
+  else if (q.type === 'drag_match') renderDragMatchWidget(area, q);
+  else if (q.type === 'order') renderOrderWidget(area, q);
+  else if (q.type === 'fill_blank') renderFillBlankWidget(area, q);
+  else if (q.type === 'chart_lab') renderChartLabWidget(area, q);
+
+  renderHintBar(q);
+  startTimer(q.timeLimit || (isHard ? 60 : 40), isHard);
+}
+
+function renderHintBar(q) {
+  const slot = document.getElementById('hintBarSlot');
+  slot.innerHTML = `
+    <div class="hint-action-bar">
+      <button id="btnHint" class="hint-btn"><i class="fa-solid fa-lightbulb"></i> 查看操作提示（本題答對減半得 10 分）</button>
+      <button id="btnGiveUp" class="give-up-btn hidden"><i class="fa-solid fa-forward"></i> 仍想不出來，直接看解答（0 分）</button>
+    </div>
+  `;
+  document.getElementById('btnHint').onclick = () => {
+    if (appState.isAnswered) return;
+    sfx.click();
+    appState.usedHint = true;
+    const h = document.getElementById('hintArea');
+    h.innerHTML = `<strong>💡 操作提示：</strong>${escapeHtml(q.hint)}`;
+    h.classList.remove('hidden');
+    document.getElementById('btnGiveUp').classList.remove('hidden');
+  };
+  document.getElementById('btnGiveUp').onclick = () => {
+    if (appState.isAnswered) return;
+    submitResult(false, q, '查看解答（跳過）', true);
+  };
+}
+
+// ============================================================================
+// 8. 互動元件 A：擬真 Google Sheets 操作沙盒 (sheet_click & sheet_formula)
+// ============================================================================
+function colToIdx(col) { return col.charCodeAt(0) - 65; }
+function idxToCol(idx) { return String.fromCharCode(65 + idx); }
+function parseCoord(coord) {
+  const m = String(coord).trim().toUpperCase().match(/^([A-J])(\d+)$/);
+  return m ? { c: colToIdx(m[1]), r: parseInt(m[2], 10) } : null;
+}
+function formatRange(p1, p2) {
+  const c1 = Math.min(p1.c, p2.c), c2 = Math.max(p1.c, p2.c);
+  const r1 = Math.min(p1.r, p2.r), r2 = Math.max(p1.r, p2.r);
+  if (c1 === c2 && r1 === r2) return `${idxToCol(c1)}${r1}`;
+  return `${idxToCol(c1)}${r1}:${idxToCol(c2)}${r2}`;
+}
+function isCellInRange(c, r, rangeStr) {
+  if (!rangeStr) return false;
+  const parts = rangeStr.split(':');
+  const p1 = parseCoord(parts[0]);
+  const p2 = parseCoord(parts[1] || parts[0]);
+  if (!p1 || !p2) return false;
+  return c >= Math.min(p1.c, p2.c) && c <= Math.max(p1.c, p2.c) &&
+         r >= Math.min(p1.r, p2.r) && r <= Math.max(p1.r, p2.r);
+}
+
+function getCellDisplayValue(c, r, opts = {}) {
+  const gb = CLASS_GRADEBOOK;
+  if (r === 1) return gb.headers[c];
+  if (r >= 2 && r <= 16) {
+    const stuList = opts.sortedDesc
+      ? [...gb.students].sort((a, b) => b.sum - a.sum)
+      : gb.students;
+    const stu = stuList[r - 2];
+    if (!stu) return '';
+    if (c === 0) {
+      if (opts.blankSeatsAfter3 && r > 3) return '';
+      return stu.seat;
+    }
+    if (c === 1) return stu.name;
+    if (c >= 2 && c <= 6) return stu.scores[c - 2];
+    if (c === 7) return opts.showSums ? stu.sum : (opts.onlyH2 && r === 2 ? stu.sum : '');
+    if (c === 8) return opts.showAvgs ? (opts.rawDecimals ? (stu.sum / 5).toString() : stu.avg.toFixed(1)) : '';
+    if (c === 9) return opts.showRanks ? stu.rank : (opts.onlyJ2 && r === 2 ? stu.rank : '');
+  }
+  if (r === 17) {
+    if (c === 0) return '';
+    if (c === 1) return '平均';
+    const avgVals = [74.0667, 74.0667, 59.0667, 84.4667, 73.7333, 365.4, 73.08];
+    if (c >= 2 && c <= 8) {
+      if (opts.onlyC17 && c === 2) return '74.1';
+      if (!opts.showAvgs && !opts.showRow17) return '';
+      if (opts.hideI17 && c === 8) return '';
+      return opts.rawDecimals ? avgVals[c - 2].toFixed(4) : avgVals[c - 2].toFixed(1);
+    }
+    return '';
+  }
+  return '';
+}
+
+function renderSheetClickWidget(area, q) {
+  const cfg = q.config;
+  const maxRows = cfg.previewRows || 17;
+  const mode = cfg.mode;
+
+  // 互動沙盒內部狀態
+  const local = {
+    range1: cfg.preSelectedRange || cfg.sourceRange || '',
+    range2: '',
+    anchor: null,
+    isDragging: false,
+    ctrlMode: false,
+    activeSlot: 1,
+    handleArmed: false,
+    autofilled: false,
+    allBorders: false,
+    centeredHeader: false,
+    coloredHeader: false,
+    frozenRow1: false,
+    condApplied: !!cfg.showCondFormat,
+    filterApplied: false,
+    sortedDesc: false,
+    decimalsFixed: false,
+    rawDecimals: (cfg.targetTool === 'dec_decimal'),
+    filledData: {}
+  };
+
+  const sandbox = document.createElement('div');
+  sandbox.className = 'gsheet-sandbox';
+  area.appendChild(sandbox);
+
+  function renderGrid() {
+    const showToolbar = mode === 'toolbar' || mode === 'multi_range';
+    const toolbarHtml = showToolbar ? `
+      <div class="gsheet-toolbar">
+        ${mode === 'multi_range' ? `
+          <button type="button" class="gs-tool-btn ${local.ctrlMode ? 'ctrl-active' : ''}" id="btnToggleCtrl">
+            <i class="fa-solid fa-layer-group"></i> ${local.ctrlMode ? '✅ Ctrl 跨區多選：開啟中（請選第 2 區塊）' : '按住 Ctrl 或點此開啟「跨區多選」'}
+          </button>
+          <button type="button" class="gs-tool-btn" id="btnClearRanges"><i class="fa-solid fa-eraser"></i> 重新框選</button>
+        ` : `
+          <button type="button" class="gs-tool-btn ${local.allBorders ? 'active' : ''}" data-tool="borders_all"><i class="fa-solid fa-border-all"></i> 所有框線</button>
+          <button type="button" class="gs-tool-btn ${local.centeredHeader ? 'active' : ''}" data-tool="align_center"><i class="fa-solid fa-align-center"></i> 置中對齊</button>
+          <button type="button" class="gs-tool-btn ${local.coloredHeader ? 'active' : ''}" data-tool="fill_color"><i class="fa-solid fa-fill-drip"></i> 填滿色彩</button>
+          <button type="button" class="gs-tool-btn ${local.frozenRow1 ? 'active' : ''}" data-tool="freeze_row1"><i class="fa-solid fa-snowflake"></i> 凍結第一列</button>
+          <button type="button" class="gs-tool-btn" data-tool="dec_decimal">.0← 減少小數</button>
+          <button type="button" class="gs-tool-btn" data-tool="inc_decimal">.00→ 增加小數</button>
+          <button type="button" class="gs-tool-btn ${local.condApplied ? 'active' : ''}" data-tool="cond_format"><i class="fa-solid fa-highlighter"></i> 條件式格式(&lt;60)</button>
+          <button type="button" class="gs-tool-btn ${local.filterApplied ? 'active' : ''}" data-tool="create_filter"><i class="fa-solid fa-filter"></i> 建立篩選器</button>
+          <button type="button" class="gs-tool-btn ${local.sortedDesc ? 'active' : ''}" data-tool="sort_desc"><i class="fa-solid fa-arrow-down-9-1"></i> 依總分排序 Z→A</button>
+        `}
+      </div>
+    ` : '';
+
+    const activeSelLabel = local.range2 ? `${local.range1}, ${local.range2}` : (local.range1 || '未選取');
+    const fxHint = mode === 'autofill'
+      ? (local.handleArmed ? '✅ 已抓住藍色填滿控點！請點擊目標終點格完成填滿' : '👉 請先點擊選取框右下角的「藍色小方點（填滿控點）」')
+      : mode === 'multi_range'
+      ? '先框選第 1 區，再按住 Ctrl（或點上方跨區多選鈕）框選第 2 區'
+      : mode === 'range'
+      ? '滑鼠按住拖曳框選，或「點起點格 → 再點終點格」皆可！'
+      : mode === 'toolbar'
+      ? '請點擊上方 Google 試算表工具列中正確的功能按鈕'
+      : '請直接點擊正確的儲存格';
+
+    // 決定表格顯示資料
+    const viewOpts = {
+      showSums: !!cfg.showSums,
+      showAvgs: !!cfg.showAvgs,
+      showRanks: !!cfg.showRanks,
+      sortedDesc: local.sortedDesc,
+      rawDecimals: local.rawDecimals && !local.decimalsFixed,
+      blankSeatsAfter3: (cfg.fillType === 'seat_numbers' && !local.autofilled),
+      onlyH2: (cfg.fillType === 'sum_formula' && !local.autofilled),
+      onlyJ2: (cfg.fillType === 'rank_formula' && !local.autofilled),
+      onlyC17: (cfg.fillType === 'subject_avg' && !local.autofilled),
+      showRow17: (cfg.fillType === 'subject_avg' && local.autofilled) || !!cfg.showAvgs
+    };
+    if (cfg.fillType === 'sum_formula' && local.autofilled) viewOpts.showSums = true;
+    if (cfg.fillType === 'rank_formula' && local.autofilled) viewOpts.showRanks = true;
+
+    // 計算填滿控點掛在哪一格
+    let handleCoord = null;
+    if (mode === 'autofill' && !local.autofilled && cfg.sourceRange) {
+      const sp = cfg.sourceRange.split(':');
+      handleCoord = sp[1] || sp[0];
+    }
+
+    let rowsHtml = '';
+    for (let r = 1; r <= maxRows; r++) {
+      // 如果預覽 17 列且沒有指定完整，還是完整渲染 1~17 讓座標完全真實
+      const trCls = (r === 1 && local.frozenRow1) ? 'frozen-row' : '';
+      let tds = `<td class="row-num">${r}</td>`;
+      for (let c = 0; c < 10; c++) {
+        const coord = `${idxToCol(c)}${r}`;
+        let val = getCellDisplayValue(c, r, viewOpts);
+        if (r === 1 && local.filterApplied && c <= 9) val += ' ▾';
+
+        const cls = [];
+        if (r === 1) cls.push('header-row-cell');
+        if (r === 17) cls.push('avg-row-cell');
+        if (isCellInRange(c, r, local.range1)) cls.push('selected-cell');
+        if (isCellInRange(c, r, local.range2)) cls.push('selected-cell-2');
+        if (local.condApplied && r >= 2 && r <= 16 && c >= 2 && c <= 6 && Number(val) < 60) {
+          cls.push('fail-highlight');
+        }
+
+        let extraStyle = '';
+        if (r === 1 && local.coloredHeader) extraStyle += 'background:#bae6fd;';
+        if (r === 1 && local.centeredHeader) extraStyle += 'text-align:center;font-weight:900;';
+
+        const dotHtml = (handleCoord === coord)
+          ? `<span class="fill-handle-dot" id="gsFillHandle" title="點我啟動填滿控點"></span>`
+          : '';
+
+        tds += `<td class="${cls.join(' ')}" style="${extraStyle}" data-coord="${coord}" data-c="${c}" data-r="${r}">${escapeHtml(val)}${dotHtml}</td>`;
+      }
+      rowsHtml += `<tr class="${trCls}">${tds}</tr>`;
+    }
+
+    sandbox.innerHTML = `
+      ${toolbarHtml}
+      <div class="gsheet-fxbar">
+        <div class="gs-namebox">${escapeHtml(activeSelLabel)}</div>
+        <span class="gs-fx-label">fx</span>
+        <div style="font-size:0.82rem;color:#475569;flex:1;">${fxHint}</div>
+      </div>
+      <div class="gsheet-grid-wrap">
+        <table class="gs-table ${local.allBorders ? 'all-borders' : ''}">
+          <thead>
+            <tr>
+              <th class="row-num"></th>
+              ${CLASS_GRADEBOOK.colLetters.map(l => `<th>${l}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+      <div class="sandbox-action-bar">
+        <span>目前狀態：<strong>${escapeHtml(activeSelLabel)}</strong></span>
+        <div style="display:flex;gap:8px;">
+          ${mode === 'range' ? `<button type="button" class="gs-tool-btn" id="btnResetSel">重新選取</button>` : ''}
+          ${mode !== 'toolbar' ? `<button type="button" class="primary-btn" style="padding:7px 16px;font-size:0.86rem;" id="btnSubmitSheet"><i class="fa-solid fa-check"></i> 確認送出操作</button>` : ''}
+        </div>
+      </div>
+    `;
+
+    // 綁定按鈕事件
+    const btnCtrl = document.getElementById('btnToggleCtrl');
+    if (btnCtrl) btnCtrl.onclick = () => {
+      if (appState.isAnswered) return;
+      local.ctrlMode = !local.ctrlMode;
+      local.anchor = null;
+      sfx.click();
+      renderGrid();
+    };
+
+    const btnClear = document.getElementById('btnClearRanges') || document.getElementById('btnResetSel');
+    if (btnClear) btnClear.onclick = () => {
+      if (appState.isAnswered) return;
+      local.range1 = '';
+      local.range2 = '';
+      local.anchor = null;
+      local.ctrlMode = false;
+      sfx.click();
+      renderGrid();
+    };
+
+    // 工具列按鈕
+    sandbox.querySelectorAll('[data-tool]').forEach(btn => {
+      btn.onclick = () => {
+        if (appState.isAnswered) return;
+        const tool = btn.getAttribute('data-tool');
+        sfx.click();
+        if (tool === 'borders_all') local.allBorders = true;
+        if (tool === 'align_center') local.centeredHeader = true;
+        if (tool === 'fill_color') local.coloredHeader = true;
+        if (tool === 'freeze_row1') local.frozenRow1 = true;
+        if (tool === 'cond_format') local.condApplied = true;
+        if (tool === 'create_filter') local.filterApplied = true;
+        if (tool === 'sort_desc') local.sortedDesc = true;
+        if (tool === 'dec_decimal' || tool === 'inc_decimal') local.decimalsFixed = true;
+        renderGrid();
+        const isCorrect = tool === cfg.targetTool;
+        submitResult(isCorrect, q, btn.textContent.trim());
+      };
+    });
+
+    // 填滿控點點擊
+    const handleEl = document.getElementById('gsFillHandle');
+    if (handleEl) {
+      handleEl.onclick = (e) => {
+        e.stopPropagation();
+        if (appState.isAnswered) return;
+        local.handleArmed = true;
+        sfx.click();
+        showToast('已抓住藍色填滿控點！請點擊要填滿的最後一格！');
+        renderGrid();
+      };
+    }
+
+    // 儲存格點擊與拖曳選取
+    sandbox.querySelectorAll('td[data-coord]').forEach(td => {
+      const coord = td.getAttribute('data-coord');
+      const p = { c: parseInt(td.getAttribute('data-c'), 10), r: parseInt(td.getAttribute('data-r'), 10) };
+
+      td.onmousedown = (e) => {
+        if (appState.isAnswered || mode === 'toolbar') return;
+        if (mode === 'autofill') {
+          if (!local.handleArmed) {
+            showToast('請先點擊選取框右下角的「藍色小方點（填滿控點）」！');
+            return;
+          }
+          sfx.click();
+          const startP = parseCoord(cfg.sourceRange.split(':')[0]);
+          local.range1 = formatRange(startP, p);
+          local.autofilled = true;
+          local.handleArmed = false;
+          renderGrid();
+          return;
+        }
+        if (mode === 'cell') {
+          sfx.click();
+          local.range1 = coord;
+          renderGrid();
+          return;
+        }
+        if (mode === 'range' || mode === 'multi_range') {
+          const useSecond = mode === 'multi_range' && (local.ctrlMode || e.ctrlKey || e.metaKey);
+          local.activeSlot = useSecond ? 2 : 1;
+          local.isDragging = true;
+          if (!local.anchor) {
+            local.anchor = p;
+            if (useSecond) local.range2 = coord;
+            else local.range1 = coord;
+          } else {
+            // 支援兩段點擊（先點起點再點終點）
+            const newRange = formatRange(local.anchor, p);
+            if (useSecond) local.range2 = newRange;
+            else local.range1 = newRange;
+            local.anchor = null;
+            local.isDragging = false;
+          }
+          sfx.click();
+          renderGrid();
+        }
+      };
+
+      td.onmouseenter = (e) => {
+        if (!local.isDragging || !local.anchor || appState.isAnswered) return;
+        const useSecond = local.activeSlot === 2;
+        const newRange = formatRange(local.anchor, p);
+        if (useSecond) local.range2 = newRange;
+        else local.range1 = newRange;
+        // 輕量更新選取外觀
+        sandbox.querySelectorAll('td[data-coord]').forEach(cell => {
+          const cc = parseInt(cell.getAttribute('data-c'), 10);
+          const rr = parseInt(cell.getAttribute('data-r'), 10);
+          cell.classList.toggle('selected-cell', isCellInRange(cc, rr, local.range1));
+          cell.classList.toggle('selected-cell-2', isCellInRange(cc, rr, local.range2));
+        });
+        const nb = sandbox.querySelector('.gs-namebox');
+        if (nb) nb.textContent = local.range2 ? `${local.range1}, ${local.range2}` : local.range1;
+      };
+    });
+
+    window.onmouseup = () => {
+      if (local.isDragging) {
+        local.isDragging = false;
+        const activeStr = local.activeSlot === 2 ? local.range2 : local.range1;
+        if (activeStr && activeStr.includes(':')) {
+          local.anchor = null;
+          renderGrid();
+        }
+      }
+    };
+
+    // 送出檢驗
+    const submitBtn = document.getElementById('btnSubmitSheet');
+    if (submitBtn) {
+      submitBtn.onclick = () => {
+        if (appState.isAnswered) return;
+        if (mode === 'cell') {
+          if (!local.range1) { showToast('請先在試算表中點擊目標儲存格！'); return; }
+          submitResult(local.range1 === cfg.targetCell, q, local.range1);
+        } else if (mode === 'range') {
+          if (!local.range1) { showToast('請先框選目標範圍！'); return; }
+          submitResult(local.range1 === cfg.targetRange, q, local.range1);
+        } else if (mode === 'multi_range') {
+          if (!local.range1 || !local.range2) {
+            showToast('請同時選取兩個區塊（選完第 1 區後點上方「Ctrl 跨區多選」再選第 2 區）！');
+            return;
+          }
+          const userSet = [local.range1, local.range2].sort().join('|');
+          const targetSet = [...cfg.targetRanges].sort().join('|');
+          submitResult(userSet === targetSet, q, `${local.range1}, ${local.range2}`);
+        } else if (mode === 'autofill') {
+          if (!local.autofilled) {
+            showToast('請先點擊藍色填滿控點，再點擊終點儲存格完成自動填滿！');
+            return;
+          }
+          const expectedRange = formatRange(parseCoord(cfg.sourceRange.split(':')[0]), parseCoord(cfg.targetEndCell));
+          submitResult(local.range1 === expectedRange, q, `填滿至 ${local.range1}`);
+        }
+      };
+    }
+  }
+
+  renderGrid();
+}
+
+function renderSheetFormulaWidget(area, q) {
+  const cfg = q.config;
+  const maxRows = cfg.previewRows || 8;
+  const targetCoord = cfg.targetCell;
+
+  const sandbox = document.createElement('div');
+  sandbox.className = 'gsheet-sandbox';
+
+  let rowsHtml = '';
+  for (let r = 1; r <= maxRows; r++) {
+    let tds = `<td class="row-num">${r}</td>`;
+    for (let c = 0; c < 10; c++) {
+      const coord = `${idxToCol(c)}${r}`;
+      const isTarget = coord === targetCoord;
+      let val = isTarget ? '❓輸入公式' : getCellDisplayValue(c, r, {
+        showSums: !!cfg.showSums,
+        showAvgs: !!cfg.showAvgs,
+        showRanks: !!cfg.showRanks,
+        hideI17: targetCoord === 'I17'
+      });
+      const cls = [];
+      if (r === 1) cls.push('header-row-cell');
+      if (r === 17) cls.push('avg-row-cell');
+      if (isTarget) cls.push('target-edit-cell');
+      tds += `<td class="${cls.join(' ')}" id="cell-${coord}">${escapeHtml(val)}</td>`;
+    }
+    rowsHtml += `<tr>${tds}</tr>`;
+  }
+
+  sandbox.innerHTML = `
+    <div class="gsheet-fxbar">
+      <div class="gs-namebox">${targetCoord}</div>
+      <span class="gs-fx-label">fx</span>
+      <input type="text" id="gsFormulaInput" class="gs-fx-input" placeholder="請輸入公式，例如 =SUM(C2:G2)..." autocomplete="off" />
+      ${cfg.f4Helper ? `<button type="button" id="btnF4Lock" class="gs-f4-btn" title="自動將 H2:H16 加上 $ 絕對參照">🔑 按 F4 鎖定 ($)</button>` : ''}
+      <button type="button" id="btnSubmitFormula" class="primary-btn" style="padding:7px 14px;font-size:0.85rem;">Enter 套用</button>
+    </div>
+    <div class="gsheet-grid-wrap">
+      <table class="gs-table">
+        <thead>
+          <tr>
+            <th class="row-num"></th>
+            ${CLASS_GRADEBOOK.colLetters.map(l => `<th>${l}</th>`).join('')}
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+  area.appendChild(sandbox);
+
+  const input = document.getElementById('gsFormulaInput');
+  input.focus();
+  const parsedTarget = parseCoord(targetCoord);
+  if (parsedTarget && parsedTarget.r >= 12) {
+    const gw = sandbox.querySelector('.gsheet-grid-wrap');
+    if (gw) gw.scrollTop = gw.scrollHeight;
+  }
+
+  function applyF4Shortcut() {
+    let val = input.value;
+    if (/H2:H16/i.test(val) && !/\$H\$2:\$H\$16/i.test(val)) {
+      input.value = val.replace(/H2:H16/gi, '$H$2:$H$16');
+      sfx.click();
+      showToast('🔑 已觸發 F4 鎖定：H2:H16 ➔ $H$2:$H$16');
+    } else if (!val) {
+      input.value = '=RANK(H2, $H$2:$H$16)';
+      sfx.click();
+    } else {
+      showToast('請先在公式中輸入 H2:H16，再按 F4 鎖定範圍！');
+    }
+    input.focus();
+  }
+
+  const f4Btn = document.getElementById('btnF4Lock');
+  if (f4Btn) f4Btn.onclick = applyF4Shortcut;
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'F4') {
+      e.preventDefault();
+      applyF4Shortcut();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      checkFormula();
+    }
+  });
+
+  function checkFormula() {
+    if (appState.isAnswered) return;
+    const raw = input.value.trim();
+    if (!raw) { showToast('請先在公式列輸入公式喔！'); return; }
+    const norm = normalizeAnswer(raw);
+    const ok = cfg.accepted.some(acc => normalizeAnswer(acc) === norm);
+    if (ok) {
+      const targetTd = document.getElementById(`cell-${targetCoord}`);
+      if (targetTd) {
+        targetTd.textContent = cfg.expectedValue;
+        targetTd.style.background = '#dcfce7';
+        targetTd.style.color = '#15803d';
+      }
+    }
+    submitResult(ok, q, raw);
+  }
+
+  document.getElementById('btnSubmitFormula').onclick = checkFormula;
+}
+
+// ============================================================================
+// 9. 互動元件 B：拖曳配對 (drag_match — 支援 Drag&Drop + 點擊雙操作)
+// ============================================================================
+function renderDragMatchWidget(area, q) {
+  const pairs = q.config.pairs;
+  const shuffledItems = shuffleArray(pairs.map(p => p.item));
+  const shuffledSlots = shuffleArray(pairs.map(p => p.slot));
+  const placed = {}; // slotText -> itemText
+  let pickedItem = null;
+
+  const wrap = document.createElement('div');
+  area.appendChild(wrap);
+
+  function renderMatch() {
+    const usedItems = new Set(Object.values(placed));
+    wrap.innerHTML = `
+      <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:10px;">
+        💡 支援「滑鼠拖曳」或「先點左側卡片、再點右側槽位」完成配對（點擊已放入的槽位可移出重配）
+      </div>
+      <div class="match-container">
+        <div class="match-pool">
+          <div class="match-col-title">📦 待配對項目</div>
+          ${shuffledItems.map((item, idx) => {
+            const isUsed = usedItems.has(item);
+            const isPicked = pickedItem === item;
+            return `<div class="drag-chip ${isUsed ? 'used' : ''} ${isPicked ? 'picked' : ''}" draggable="${!isUsed}" data-item-idx="${idx}">
+              <i class="fa-solid fa-grip-vertical" style="opacity:0.5;"></i>
+              <span>${escapeHtml(item)}</span>
+            </div>`;
+          }).join('')}
+        </div>
+        <div class="match-slots">
+          <div class="match-col-title">🎯 對應功能／結果槽位</div>
+          ${shuffledSlots.map((slot, idx) => {
+            const val = placed[slot];
+            return `<div class="drop-slot ${val ? 'filled' : ''}" data-slot-idx="${idx}">
+              <div class="slot-desc">${escapeHtml(slot)}</div>
+              ${val ? `<div class="slot-value"><span>✅ ${escapeHtml(val)}</span><span style="font-size:0.75rem;color:var(--rose-glow);">✕ 移除</span></div>` : `<div style="font-size:0.76rem;color:var(--cyan-glow);opacity:0.75;">⬇️ 拖曳至此或點擊放入</div>`}
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+      <div style="text-align:center;">
+        <button id="btnSubmitMatch" class="primary-btn"><i class="fa-solid fa-check-double"></i> 鎖定配對送出檢查</button>
+      </div>
+    `;
+
+    wrap.querySelectorAll('.drag-chip').forEach(el => {
+      const item = shuffledItems[parseInt(el.getAttribute('data-item-idx'), 10)];
+      el.ondragstart = (e) => {
+        if (usedItems.has(item) || appState.isAnswered) { e.preventDefault(); return; }
+        e.dataTransfer.setData('text/plain', item);
+        pickedItem = item;
+      };
+      el.onclick = () => {
+        if (usedItems.has(item) || appState.isAnswered) return;
+        sfx.click();
+        pickedItem = (pickedItem === item) ? null : item;
+        renderMatch();
+      };
+    });
+
+    wrap.querySelectorAll('.drop-slot').forEach(el => {
+      const slot = shuffledSlots[parseInt(el.getAttribute('data-slot-idx'), 10)];
+      el.ondragover = (e) => { e.preventDefault(); el.classList.add('drag-over'); };
+      el.ondragleave = () => el.classList.remove('drag-over');
+      el.ondrop = (e) => {
+        e.preventDefault();
+        el.classList.remove('drag-over');
+        if (appState.isAnswered) return;
+        const dropped = e.dataTransfer.getData('text/plain') || pickedItem;
+        if (dropped) {
+          placed[slot] = dropped;
+          pickedItem = null;
+          sfx.click();
+          renderMatch();
+        }
+      };
+      el.onclick = () => {
+        if (appState.isAnswered) return;
+        if (placed[slot] && !pickedItem) {
+          delete placed[slot];
+          sfx.click();
+          renderMatch();
+        } else if (pickedItem) {
+          placed[slot] = pickedItem;
+          pickedItem = null;
+          sfx.click();
+          renderMatch();
+        }
+      };
+    });
+
+    document.getElementById('btnSubmitMatch').onclick = () => {
+      if (appState.isAnswered) return;
+      if (Object.keys(placed).length < pairs.length) {
+        showToast(`請將全部 ${pairs.length} 個槽位都配對完成再送出喔！`);
+        return;
+      }
+      const allCorrect = pairs.every(p => placed[p.slot] === p.item);
+      const summary = pairs.map(p => `${placed[p.slot]}→${p.slot.slice(0, 10)}…`).join(' / ');
+      submitResult(allCorrect, q, summary);
+    };
+  }
+  renderMatch();
+}
+
+// ============================================================================
+// 10. 互動元件 C：步驟排列 (order)
+// ============================================================================
+function renderOrderWidget(area, q) {
+  const poolSteps = shuffleArray(q.config.steps);
+  const chosen = [];
+  const wrap = document.createElement('div');
+  wrap.className = 'order-quest-container';
+  area.appendChild(wrap);
+
+  function renderOrder() {
+    wrap.innerHTML = `
+      <div class="order-header-row">
+        <span>📌 你的步驟排序（依序從第 1 步排到第 ${q.config.steps.length} 步）</span>
+        <button type="button" id="btnResetOrder" class="secondary-btn" style="padding:4px 10px;font-size:0.76rem;">🔄 重排</button>
+      </div>
+      <div class="order-chosen-zone">
+        ${chosen.length === 0
+          ? `<div style="margin:auto;color:var(--text-muted);font-size:0.86rem;">請依正確操作順序，依序點擊下方步驟卡片加入...</div>`
+          : chosen.map((txt, i) => `
+            <button type="button" class="order-card chosen" data-rm="${i}">
+              <span class="order-num-badge">${i + 1}</span>
+              <span style="flex:1;">${escapeHtml(txt)}</span>
+              <span style="color:var(--rose-glow);font-weight:800;">✕</span>
+            </button>
+          `).join('')
+        }
+      </div>
+      <div class="order-header-row" style="color:var(--amber-glow);"><span>🃏 待選操作步驟</span></div>
+      <div class="order-pool-zone">
+        ${poolSteps.map((txt, i) => {
+          const used = chosen.includes(txt);
+          return `<button type="button" class="order-card ${used ? 'used' : ''}" data-add="${i}" ${used ? 'disabled' : ''}>
+            <span>${escapeHtml(txt)}</span>
+          </button>`;
+        }).join('')}
+      </div>
+      <div style="text-align:center;margin-top:14px;">
+        <button id="btnSubmitOrder" class="primary-btn"><i class="fa-solid fa-check"></i> 鎖定步驟順序送出</button>
+      </div>
+    `;
+
+    wrap.querySelectorAll('[data-add]').forEach(btn => {
+      btn.onclick = () => {
+        if (appState.isAnswered) return;
+        sfx.click();
+        chosen.push(poolSteps[parseInt(btn.getAttribute('data-add'), 10)]);
+        renderOrder();
+      };
+    });
+    wrap.querySelectorAll('[data-rm]').forEach(btn => {
+      btn.onclick = () => {
+        if (appState.isAnswered) return;
+        sfx.click();
+        chosen.splice(parseInt(btn.getAttribute('data-rm'), 10), 1);
+        renderOrder();
+      };
+    });
+    document.getElementById('btnResetOrder').onclick = () => {
+      if (appState.isAnswered) return;
+      chosen.length = 0;
+      sfx.click();
+      renderOrder();
+    };
+    document.getElementById('btnSubmitOrder').onclick = () => {
+      if (appState.isAnswered) return;
+      if (chosen.length !== q.config.steps.length) {
+        showToast(`請排完全部 ${q.config.steps.length} 個步驟後再送出喔！`);
+        return;
+      }
+      const ok = q.config.steps.every((s, idx) => chosen[idx] === s);
+      submitResult(ok, q, chosen.map((s, i) => `${i + 1}.${s.slice(0, 12)}…`).join(' ➔ '));
+    };
+  }
+  renderOrder();
+}
+
+// ============================================================================
+// 11. 互動元件 D：情境填空 (fill_blank)
+// ============================================================================
+function renderFillBlankWidget(area, q) {
+  const cfg = q.config;
+  area.innerHTML = `
+    <div class="fill-blank-box">
+      <input type="text" id="fillBlankInput" class="game-input" placeholder="${escapeHtml(cfg.placeholder || '請輸入答案')}" autocomplete="off" />
+      <button type="button" id="btnSubmitFill" class="primary-btn"><i class="fa-solid fa-paper-plane"></i> 確認送出</button>
+    </div>
+  `;
+  const input = document.getElementById('fillBlankInput');
+  input.focus();
+
+  function verify() {
+    if (appState.isAnswered) return;
+    const raw = input.value.trim();
+    if (!raw) { showToast('請先輸入答案喔！'); return; }
+    const norm = normalizeAnswer(raw);
+    const ok = cfg.accepted.some(acc => normalizeAnswer(acc) === norm);
+    submitResult(ok, q, raw);
+  }
+
+  document.getElementById('btnSubmitFill').onclick = verify;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); verify(); } });
+}
+
+// ============================================================================
+// 12. 互動元件 E：圖表實戰實驗室 (chart_lab — 即時 SVG 繪圖)
+// ============================================================================
+function renderChartLabWidget(area, q) {
+  const cfg = q.config;
+  const choices = shuffleArray(cfg.rangeChoices);
+  const lab = {
+    selectedRange: choices[0],
+    chartType: 'pie', // 故意先給不適合的預設讓學生切換
+    showLabels: false
+  };
+
+  const wrap = document.createElement('div');
+  wrap.className = 'chart-lab-wrap';
+  area.appendChild(wrap);
+
+  function renderSvgPreview() {
+    const W = 420, H = 220;
+    if (lab.chartType === 'column') {
+      const items = [
+        { k: '國文', v: 74.1, c: '#3b82f6' },
+        { k: '英文', v: 74.1, c: '#0ea5e9' },
+        { k: '數學', v: 59.1, c: '#f43f5e' },
+        { k: '社會', v: 84.5, c: '#10b981' },
+        { k: '自然', v: 73.7, c: '#8b5cf6' }
+      ];
+      const bars = items.map((it, i) => {
+        const bw = 44, x = 48 + i * 72;
+        const bh = Math.round((it.v / 100) * 145);
+        const y = 180 - bh;
+        return `
+          <rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="5" fill="${it.c}" />
+          ${lab.showLabels ? `<text x="${x + bw/2}" y="${y - 6}" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">${it.v}</text>` : ''}
+          <text x="${x + bw/2}" y="198" text-anchor="middle" font-size="12" fill="#334155">${it.k}</text>
+        `;
+      }).join('');
+      return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="220">
+        <text x="${W/2}" y="18" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">各科平均直條圖（即時預覽）</text>
+        <line x1="34" y1="180" x2="404" y2="180" stroke="#94a3b8" stroke-width="1.5"/>
+        ${bars}
+      </svg>`;
+    }
+
+    if (lab.chartType === 'bar') {
+      const items = [
+        { k: '王八', v: 399, c: '#10b981' },
+        { k: '林九', v: 396, c: '#14b8a6' },
+        { k: '孫三', v: 388, c: '#0ea5e9' },
+        { k: '錢二', v: 385, c: '#3b82f6' },
+        { k: '郭甲', v: 378, c: '#6366f1' },
+        { k: '陳乙', v: 319, c: '#f43f5e' }
+      ];
+      const bars = items.map((it, i) => {
+        const y = 34 + i * 28;
+        const bw = Math.round((it.v / 420) * 290);
+        return `
+          <text x="48" y="${y + 15}" text-anchor="end" font-size="12" font-weight="bold" fill="#334155">${it.k}</text>
+          <rect x="56" y="${y}" width="${bw}" height="20" rx="4" fill="${it.c}" />
+          ${lab.showLabels ? `<text x="${62 + bw}" y="${y + 14}" font-size="11" font-weight="bold" fill="#0f172a">${it.v}</text>` : ''}
+        `;
+      }).join('');
+      return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="220">
+        <text x="${W/2}" y="18" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">全班總分橫條圖（精選預覽）</text>
+        ${bars}
+      </svg>`;
+    }
+
+    if (lab.chartType === 'line') {
+      const subs = ['國文', '英文', '數學', '社會', '自然'];
+      const series = [
+        { name: '王八', color: '#10b981', vals: [94, 81, 65, 80, 79] },
+        { name: '林九', color: '#3b82f6', vals: [86, 79, 63, 88, 80] },
+        { name: '孫三', color: '#f59e0b', vals: [81, 84, 62, 85, 76] }
+      ];
+      const xs = [60, 140, 220, 300, 380];
+      const mapY = v => 185 - ((v - 40) / 65) * 140;
+      const lines = series.map(s => {
+        const pts = s.vals.map((v, i) => `${xs[i]},${mapY(v)}`).join(' ');
+        const dots = s.vals.map((v, i) => `
+          <circle cx="${xs[i]}" cy="${mapY(v)}" r="4" fill="${s.color}" />
+          ${lab.showLabels ? `<text x="${xs[i]}" y="${mapY(v) - 7}" text-anchor="middle" font-size="10" fill="${s.color}">${v}</text>` : ''}
+        `).join('');
+        return `<polyline fill="none" stroke="${s.color}" stroke-width="2.5" points="${pts}" />${dots}`;
+      }).join('');
+      return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="220">
+        <text x="${W/2}" y="18" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">前 3 名五科折線圖（綠:王八 藍:林九 橘:孫三）</text>
+        <line x1="36" y1="185" x2="400" y2="185" stroke="#94a3b8"/>
+        ${subs.map((s, i) => `<text x="${xs[i]}" y="204" text-anchor="middle" font-size="12" fill="#334155">${s}</text>`).join('')}
+        ${lines}
+      </svg>`;
+    }
+
+    // 圓餅圖 (預設干擾項)
+    return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="220">
+      <text x="${W/2}" y="18" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">圓餅圖預覽（適合比例佔比，較不適合比較分數高低）</text>
+      <circle cx="210" cy="118" r="70" fill="#3b82f6" />
+      <path d="M210,118 L210,48 A70,70 0 0,1 278,136 Z" fill="#10b981" />
+      <path d="M210,118 L278,136 A70,70 0 0,1 170,175 Z" fill="#f59e0b" />
+      <path d="M210,118 L170,175 A70,70 0 0,1 146,88 Z" fill="#f43f5e" />
+    </svg>`;
+  }
+
+  function renderLab() {
+    wrap.innerHTML = `
+      <div class="chart-controls">
+        <div>
+          <label style="font-size:0.82rem;font-weight:800;color:var(--cyan-glow);display:block;margin-bottom:5px;">1. 選擇資料範圍</label>
+          <select id="labRangeSel" class="toolbar-select">
+            ${choices.map(ch => `<option value="${escapeHtml(ch)}" ${lab.selectedRange === ch ? 'selected' : ''}>${escapeHtml(ch)}</option>`).join('')}
+          </select>
+        </div>
+
+        <div>
+          <label style="font-size:0.82rem;font-weight:800;color:var(--cyan-glow);display:block;margin-bottom:6px;">2. 選擇圖表類型</label>
+          <div class="chart-type-grid">
+            <button type="button" class="chart-type-btn ${lab.chartType === 'column' ? 'active' : ''}" data-ct="column"><i class="fa-solid fa-chart-column"></i> 直條圖</button>
+            <button type="button" class="chart-type-btn ${lab.chartType === 'bar' ? 'active' : ''}" data-ct="bar"><i class="fa-solid fa-chart-bar"></i> 橫條圖</button>
+            <button type="button" class="chart-type-btn ${lab.chartType === 'line' ? 'active' : ''}" data-ct="line"><i class="fa-solid fa-chart-line"></i> 折線圖</button>
+            <button type="button" class="chart-type-btn ${lab.chartType === 'pie' ? 'active' : ''}" data-ct="pie"><i class="fa-solid fa-chart-pie"></i> 圓餅圖</button>
+          </div>
+        </div>
+
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;font-weight:700;cursor:pointer;">
+          <input type="checkbox" id="labDataLabels" ${lab.showLabels ? 'checked' : ''} style="width:17px;height:17px;accent-color:#10b981;" />
+          <span>3. 自訂 → 數列 → 顯示「資料標籤」</span>
+        </label>
+
+        <button type="button" id="btnSubmitChartLab" class="primary-btn" style="margin-top:4px;">
+          <i class="fa-solid fa-check"></i> 套用圖表設定並檢驗
+        </button>
+      </div>
+
+      <div class="chart-preview-stage">
+        ${renderSvgPreview()}
+        <div style="text-align:center;font-size:0.76rem;color:#64748b;margin-top:4px;">
+          目前範圍：<code>${escapeHtml(lab.selectedRange)}</code> ｜ 資料標籤：${lab.showLabels ? '已開啟' : '未開啟'}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('labRangeSel').onchange = (e) => {
+      lab.selectedRange = e.target.value;
+      sfx.click();
+      renderLab();
+    };
+    wrap.querySelectorAll('[data-ct]').forEach(btn => {
+      btn.onclick = () => {
+        lab.chartType = btn.getAttribute('data-ct');
+        sfx.click();
+        renderLab();
+      };
+    });
+    document.getElementById('labDataLabels').onchange = (e) => {
+      lab.showLabels = e.target.checked;
+      sfx.click();
+      renderLab();
+    };
+    document.getElementById('btnSubmitChartLab').onclick = () => {
+      if (appState.isAnswered) return;
+      const rangeOk = lab.selectedRange === cfg.targetRange;
+      const typeOk = lab.chartType === cfg.targetChartType;
+      const labelOk = cfg.requireDataLabels ? lab.showLabels : true;
+      const typeNames = { column: '直條圖', bar: '橫條圖', line: '折線圖', pie: '圓餅圖' };
+      const desc = `${lab.selectedRange} / ${typeNames[lab.chartType]} / 標籤:${lab.showLabels ? '開' : '關'}`;
+      submitResult(rangeOk && typeOk && labelOk, q, desc);
+    };
+  }
+  renderLab();
+}
+
+// ============================================================================
+// 13. 批改回饋與單關結算
+// ============================================================================
+function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
+  stopTimers();
+  appState.isAnswered = true;
+
+  const earned = isCorrect ? (appState.usedHint ? 10 : 20) : 0;
+  if (isCorrect) {
+    sfx.correct();
+    appState.combo++;
+    if (appState.combo > appState.maxCombo) appState.maxCombo = appState.combo;
+    appState.liveScore += earned;
+  } else {
+    sfx.wrong();
+    appState.combo = 0;
+  }
+
+  appState.stageResults.push({
+    qId: q.id,
+    type: q.type,
+    correct: isCorrect,
+    score: earned,
+    usedHint: appState.usedHint,
+    timeout: false
+  });
+  updateQuizHud();
+
+  const fb = document.getElementById('feedbackArea');
+  fb.classList.remove('hidden');
+
+  if (isCorrect) {
+    fb.className = 'feedback-box success-feedback';
+    fb.innerHTML = `
+      <div class="feedback-header">
+        <span>🎉 操作完全正確！+${earned} 分 ${appState.usedHint ? '<small>(使用提示減半)</small>' : ''}</span>
+        ${appState.combo >= 2 ? `<span style="color:#fbbf24;">🔥 連擊 x${appState.combo}！</span>` : ''}
+      </div>
+      <div class="explanation-content"><strong>【實戰解析】：</strong>${escapeHtml(q.explanation)}</div>
+      <button class="next-q-btn" onclick="nextQuestion()">${appState.activeQIdx < 4 ? '前往下一題 ➔' : '查看本關結算報告 🏆'}</button>
+    `;
+  } else {
+    fb.className = `feedback-box ${isGiveUp ? 'info-feedback' : 'error-feedback'}`;
+    fb.innerHTML = `
+      <div class="feedback-header">
+        <span>${isGiveUp ? '📖 已顯示解答（0 分）' : '❌ 操作有誤喔！（0 分）'}</span>
+        <span style="font-size:0.82rem;">你的操作：<code>${escapeHtml(userSummary)}</code></span>
+      </div>
+      <div><strong>正確做法：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
+      <div class="explanation-content"><strong>【實戰解析】：</strong>${escapeHtml(q.explanation)}</div>
+      <button class="next-q-btn" onclick="nextQuestion()">${appState.activeQIdx < 4 ? '記起來了，下一題 ➔' : '查看本關結算報告 🏆'}</button>
+    `;
+  }
+  fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+window.nextQuestion = function() {
+  stopTimers();
+  if (appState.activeQIdx + 1 < appState.activeQuestions.length) {
+    appState.activeQIdx++;
+    renderQuestion();
+  } else {
+    concludeStage();
+  }
+};
+
+function concludeStage() {
+  const stage = SHEETS_STAGES[appState.activeStageIdx];
+  const score = appState.liveScore;
+  const elapsed = Math.max(1, Math.round((Date.now() - appState.stageStartTime) / 1000));
+  const timeStr = new Date().toLocaleString('zh-TW', { hour12: false });
+
+  const rec = getStudentRecord(appState.currentStudent);
+  const st = rec.stages[stage.stageId];
+  st.lastScore = score;
+  if (st.bestScore === null || score > st.bestScore) st.bestScore = score;
+  st.history.push({ attempt: appState.currentAttemptNum, score, elapsed, time: timeStr });
+  saveRecords();
+
+  const remaining = Math.max(0, MAX_STAGE_ATTEMPTS - st.attempts);
+  if (score >= 80) { sfx.fanfare(); launchConfetti(); }
+
+  document.getElementById('resultStageTitle').textContent = `第 ${stage.stageNum} 關：${stage.title}`;
+  const matrixHtml = appState.stageResults.map((r, i) => {
+    const cls = r.correct ? (r.usedHint ? 'hint' : 'ok') : 'fail';
+    const tag = r.correct ? (r.usedHint ? '提示對' : '全對') : (r.timeout ? '逾時' : '錯誤');
+    return `<div class="matrix-card ${cls}">
+      <div style="font-size:0.74rem;color:var(--text-muted);">第 ${i + 1} 題</div>
+      <div style="font-size:1.1rem;font-weight:900;margin:2px 0;">+${r.score}</div>
+      <div style="font-size:0.72rem;">${tag}</div>
+    </div>`;
+  }).join('');
+
+  const nextStageIdx = appState.activeStageIdx + 1;
+  document.getElementById('resultDetailsContainer').innerHTML = `
+    <div class="result-score-big">${score} <span style="font-size:1.2rem;color:var(--text-muted);">/ 100 分</span></div>
+    <p style="color:var(--text-muted);font-size:0.9rem;">
+      系統保留最高分：<strong style="color:var(--emerald-glow);">${st.bestScore} 分</strong> ｜
+      本次為第 ${appState.currentAttemptNum} / ${MAX_STAGE_ATTEMPTS} 次機會（剩餘 ${remaining} 次）｜
+      作答耗時：${elapsed} 秒
+    </p>
+    <div class="result-matrix-grid">${matrixHtml}</div>
+    <div class="result-actions-row">
+      <button class="secondary-btn" onclick="showScreen('lobbyScreen');renderLobby();">
+        <i class="fa-solid fa-grid-2"></i> 返回 15 關大廳
+      </button>
+      ${remaining > 0 ? `
+        <button class="secondary-btn" style="border-color:var(--amber-glow);color:var(--amber-glow);" onclick="startStage(${appState.activeStageIdx})">
+          <i class="fa-solid fa-rotate-right"></i> 使用第 2 次機會挑戰高分
+        </button>
+      ` : ''}
+      ${nextStageIdx < SHEETS_STAGES.length ? `
+        <button class="primary-btn" onclick="startStage(${nextStageIdx})">
+          前進第 ${nextStageIdx + 1} 關 ➔
+        </button>
+      ` : ''}
+      <button class="secondary-btn" onclick="copyOverallReceipt()">
+        <i class="fa-solid fa-copy"></i> 複製成績憑證（貼回 Classroom）
+      </button>
+    </div>
+  `;
+
+  showScreen('resultScreen');
+}
+
+// ============================================================================
+// 14. 班級成績單 A1:J17 驗收對照彈窗 + 憑證複製 + 教師後台
+// ============================================================================
+function renderReferenceSheetModalContent() {
+  const host = document.getElementById('referenceSheetContainer');
+  if (!host) return;
+  const gb = CLASS_GRADEBOOK;
+
+  let body = `<tr><td class="row-num">1</td>${gb.headers.map(h => `<td class="header-row-cell">${h}</td>`).join('')}</tr>`;
+  gb.students.forEach(s => {
+    const scoreTds = s.scores.map(sc => `<td class="${sc < 60 ? 'fail-highlight' : ''}">${sc}</td>`).join('');
+    body += `<tr>
+      <td class="row-num">${s.row}</td>
+      <td>${s.seat}</td><td><strong>${s.name}</strong></td>
+      ${scoreTds}
+      <td style="font-weight:800;color:#0369a1;">${s.sum}</td>
+      <td>${s.avg.toFixed(1)}</td>
+      <td style="font-weight:800;color:${s.rank <= 3 ? '#059669' : '#334155'};">${s.rank}</td>
+    </tr>`;
+  });
+  const av = gb.subjectAverages;
+  body += `<tr>
+    <td class="row-num">17</td>
+    <td class="avg-row-cell"></td><td class="avg-row-cell">平均</td>
+    <td class="avg-row-cell">${av.chinese}</td>
+    <td class="avg-row-cell">${av.english}</td>
+    <td class="avg-row-cell fail-highlight">${av.math}</td>
+    <td class="avg-row-cell">${av.social}</td>
+    <td class="avg-row-cell">${av.science}</td>
+    <td class="avg-row-cell">${av.sumAvg}</td>
+    <td class="avg-row-cell">${av.allAvg}</td>
+    <td class="avg-row-cell">-</td>
+  </tr>`;
+
+  host.innerHTML = `<table class="gs-table all-borders">
+    <thead><tr><th class="row-num"></th>${gb.colLetters.map(l => `<th>${l}</th>`).join('')}</tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+window.openReferenceModal = function() {
+  sfx.click();
+  document.getElementById('referenceModal').classList.remove('hidden');
+};
+window.closeReferenceModal = function() {
+  document.getElementById('referenceModal').classList.add('hidden');
+};
+
+window.copyOverallReceipt = function() {
+  if (!appState.currentStudent) return;
+  const s = appState.currentStudent;
+  const rec = getStudentRecord(s);
+  const lines = SHEETS_STAGES.map(st => {
+    const d = rec.stages[st.stageId];
+    return `G${String(st.stageNum).padStart(2, '0')}:${d && d.bestScore !== null ? d.bestScore + '分(' + d.attempts + '次)' : '--'}`;
+  });
+  const scores = SHEETS_STAGES.map(st => rec.stages[st.stageId]?.bestScore).filter(v => v !== null && v !== undefined);
+  const avg15 = Math.round(scores.reduce((a, b) => a + b, 0) / 15);
+  const text = [
+    '【SheetMaster Google 試算表與圖表 15 關成績憑證】',
+    `學生：${s.class} ${s.seat ? s.seat + '號 ' : ''}${s.name} (${s.studentId})`,
+    `已完成：${scores.length} / 15 關 ｜ 15 關總平均：${avg15} 分`,
+    `明細：${lines.join(' | ')}`,
+    `匯出時間：${new Date().toLocaleString('zh-TW', { hour12: false })}`
+  ].join('\n');
+
+  navigator.clipboard.writeText(text)
+    .then(() => showToast('✅ 已複製 15 關總成績憑證，可直接貼回 Google Classroom！'))
+    .catch(() => prompt('請手動複製以下憑證：', text));
+};
+
+window.openAdminPortal = function() {
+  const pwd = prompt('請輸入教師後台管理密碼：');
+  if (pwd === null) return;
+  if (pwd !== ADMIN_PASSCODE) {
+    sfx.wrong();
+    alert('❌ 管理密碼錯誤！');
+    return;
+  }
+  stopTimers();
+  showScreen('adminScreen');
+  renderAdminTable();
+};
+
+window.renderAdminTable = function() {
+  const clsFilter = document.getElementById('adminClassFilter').value;
+  const kw = document.getElementById('adminSearchInput').value.trim().toLowerCase();
+  const tbody = document.getElementById('adminTableBody');
+  const list = Object.values(appState.records).filter(r => {
+    if (clsFilter && r.class !== clsFilter) return false;
+    if (kw && !`${r.name} ${r.seat} ${r.studentId}`.toLowerCase().includes(kw)) return false;
+    return true;
+  });
+
+  if (list.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:20px;">尚無符合條件的學生闖關紀錄</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = list.map(r => {
+    let cleared = 0, sum = 0;
+    const cells = SHEETS_STAGES.map(st => {
+      const d = r.stages?.[st.stageId];
+      if (d && d.bestScore !== null) {
+        if (d.bestScore >= 60) cleared++;
+        sum += d.bestScore;
+        return `<span title="${st.title}" style="display:inline-block;padding:1px 5px;margin:1px;border-radius:4px;background:rgba(16,185,129,0.16);color:#34d399;font-size:0.72rem;">${st.stageNum}:${d.bestScore}</span>`;
+      }
+      return `<span style="display:inline-block;padding:1px 5px;margin:1px;border-radius:4px;background:rgba(148,163,184,0.12);color:#64748b;font-size:0.72rem;">${st.stageNum}:-</span>`;
+    }).join('');
+    return `<tr>
+      <td>${escapeHtml(r.class)}</td>
+      <td>${r.seat || '-'}</td>
+      <td><strong>${escapeHtml(r.name)}</strong></td>
+      <td><code>${escapeHtml(r.studentId)}</code></td>
+      <td>${cleared}/15</td>
+      <td><strong style="color:var(--emerald-glow);">${Math.round(sum / 15)}</strong></td>
+      <td>${cells}</td>
+      <td><button class="secondary-btn" style="padding:4px 8px;font-size:0.74rem;" onclick="resetStudentAttempts('${escapeHtml(r.studentId)}')">🔓 重置機會</button></td>
+    </tr>`;
+  }).join('');
+};
+
+window.resetStudentAttempts = function(studentId) {
+  const r = appState.records[studentId];
+  if (!r) return;
+  if (!confirm(`確定要重置 ${r.name} 的全部 15 關嘗試次數（保留歷史最高分）？`)) return;
+  Object.values(r.stages || {}).forEach(st => { st.attempts = 0; });
+  saveRecords();
+  renderAdminTable();
+  showToast(`已重設 ${r.name} 的全部關卡機會！`);
+};
+
+window.exportScoresCSV = function() {
+  const headers = ['班級', '座號', '姓名', '學號', '15關平均', ...SHEETS_STAGES.map(s => `第${s.stageNum}關_${s.title}`)];
+  const rows = Object.values(appState.records).map(r => {
+    const scores = SHEETS_STAGES.map(s => r.stages?.[s.stageId]?.bestScore ?? '');
+    const numeric = scores.filter(v => v !== '');
+    const avg = numeric.length ? Math.round(numeric.reduce((a, b) => a + b, 0) / 15) : 0;
+    return [r.class, r.seat, r.name, r.studentId, avg, ...scores];
+  });
+  const csv = '\uFEFF' + [headers, ...rows].map(row => row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `SheetMaster_15關成績報表_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+};
+
+window.exportBackupJSON = function() {
+  const blob = new Blob([JSON.stringify(appState.records, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `SheetMaster_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+};
+
+window.importBackupJSON = function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    try {
+      const incoming = JSON.parse(ev.target.result);
+      Object.entries(incoming).forEach(([sid, rec]) => {
+        if (!appState.records[sid]) appState.records[sid] = rec;
+        else {
+          Object.entries(rec.stages || {}).forEach(([k, v]) => {
+            const cur = appState.records[sid].stages[k];
+            if (!cur || (v.bestScore ?? -1) > (cur.bestScore ?? -1)) appState.records[sid].stages[k] = v;
+          });
+        }
+      });
+      saveRecords();
+      renderAdminTable();
+      showToast('✅ 資料庫匯入合併成功！');
+    } catch (err) { alert('❌ JSON 格式不正確'); }
+  };
+  reader.readAsText(file);
+};
+
+// ============================================================================
+// 15. 過關煙火彩帶動畫
+// ============================================================================
+function launchConfetti() {
+  const canvas = document.getElementById('confettiCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  const colors = ['#34d399', '#38bdf8', '#fbbf24', '#f472b6', '#a78bfa'];
+  const ps = [];
+  for (let i = 0; i < 85; i++) {
+    ps.push({
+      x: canvas.width * Math.random(),
+      y: -20 - Math.random() * 140,
+      vx: (Math.random() - 0.5) * 4,
+      vy: 3 + Math.random() * 4.5,
+      size: 6 + Math.random() * 6,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.2,
+      color: colors[i % colors.length],
+      alpha: 1
+    });
+  }
+  function step() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    let alive = false;
+    ps.forEach(p => {
+      p.x += p.vx; p.y += p.vy; p.rot += p.vrot;
+      if (p.y > canvas.height * 0.75) p.alpha -= 0.025;
+      if (p.alpha > 0 && p.y < canvas.height + 20) {
+        alive = true;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, p.alpha);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.6);
+        ctx.restore();
+      }
+    });
+    if (alive) requestAnimationFrame(step);
+    else ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  requestAnimationFrame(step);
+}

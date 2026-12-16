@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <title>SheetMaster 試算表與圖表特工隊｜國中資訊科技 15 關互動實戰</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="sheets-style.css?v=1.0.0">
+</head>
+<body data-theme="cyber">
+  <canvas id="confettiCanvas"></canvas>
+  <div id="toastBox" class="toast-box"></div>
+
+  <!-- 頂部導覽列（承襲 115 資訊科技專案設計語彙） -->
+  <header class="navbar">
+    <div class="nav-container">
+      <div class="brand" onclick="handleBrandClick()">
+        <div class="brand-icon">
+          <i class="fa-solid fa-table-cells"></i>
+        </div>
+        <div class="brand-text">
+          <h1>SheetMaster 試算表與圖表特工隊</h1>
+          <p>國中資訊科技・Google 試算表十大技巧 15 關實作闖關</p>
+        </div>
+      </div>
+
+      <div class="agent-status-bar">
+        <div id="studentBadgeSlot" class="student-badge-slot"></div>
+
+        <!-- 成績單對照表彈窗 -->
+        <button class="nav-tool-btn" onclick="openReferenceModal()" title="查看班級成績單圖檔與關鍵驗收數據">
+          <i class="fa-solid fa-table"></i> 參考成績單
+        </button>
+
+        <!-- 音效切換 -->
+        <button id="soundToggleBtn" class="nav-tool-btn" onclick="toggleSound()" title="切換音效">🔊</button>
+
+        <!-- 四種國中生最愛主題切換（與參考專案一致） -->
+        <div class="theme-switcher-box" title="切換網頁視覺風格">
+          <div class="theme-pills-group">
+            <button type="button" class="theme-pill active" data-theme-btn="cyber" onclick="changeTheme('cyber')">🎮 電競</button>
+            <button type="button" class="theme-pill" data-theme-btn="anime" onclick="changeTheme('anime')">✨ 動漫</button>
+            <button type="button" class="theme-pill" data-theme-btn="voxel" onclick="changeTheme('voxel')">🧱 方塊</button>
+            <button type="button" class="theme-pill" data-theme-btn="fresh" onclick="changeTheme('fresh')">🧋 奶茶</button>
+          </div>
+        </div>
+
+        <!-- 教師管理後台（含重置機會與匯出成績） -->
+        <button class="nav-admin-btn" onclick="openAdminPortal()" title="教師管理後台">
+          <i class="fa-solid fa-user-shield"></i> 教師後台
+        </button>
+
+        <!-- 返回主系統 / 登出 -->
+        <button id="btnLogout" class="nav-logout-btn hidden" onclick="logoutStudent()" title="切換學生身分">
+          <i class="fa-solid fa-right-from-bracket"></i>
+        </button>
+
+        <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
+        <div class="web-version-badge" title="版本號與發布時間">
+          v1.0 | 2026-12-16 08:45
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-layout">
+
+    <!-- 畫面 1：學生身分檢核登入（承襲 115 級正式名條 + 訪客練習入口） -->
+    <section id="loginScreen" class="screen-view">
+      <div class="login-card-container">
+        <div class="login-badge-banner">
+          <span class="pulsing-dot"></span> 115 級國中資訊科技・Google 試算表與圖表實戰認證
+        </div>
+        <h2 class="login-title">試算表特工身分登入</h2>
+        <p class="login-subtitle">
+          請輸入學校正式名條資料登入以完整保存 15 關成績與「每關 2 次機會」紀錄；
+          若為老師展示或課後自主練習，也可使用下方「訪客自由體驗」。
+        </p>
+
+        <div class="login-form">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="loginClass"><i class="fa-solid fa-school"></i> 班級</label>
+              <select id="loginClass" class="form-control">
+                <option value="">-- 請選擇班級 --</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="loginSeat"><i class="fa-solid fa-chair"></i> 座號</label>
+              <input type="number" id="loginSeat" class="form-control" placeholder="例如：1" min="1" max="45" value="">
+            </div>
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="loginName"><i class="fa-solid fa-signature"></i> 姓名</label>
+              <input type="text" id="loginName" class="form-control" placeholder="例如：王小明" value="">
+            </div>
+            <div class="form-group">
+              <label for="loginId"><i class="fa-solid fa-id-card"></i> 正式學號</label>
+              <input type="text" id="loginId" class="form-control" placeholder="例如：1150001" value="">
+            </div>
+          </div>
+
+          <div id="loginErrorMsg" class="error-msg-box hidden"></div>
+
+          <button id="btnDoLogin" class="btn-primary-large" onclick="handleStudentLogin()">
+            <i class="fa-solid fa-key"></i> 驗證名條並進入 15 關任務大廳
+          </button>
+
+          <div class="login-divider"><span>或</span></div>
+
+          <button type="button" class="btn-guest-login" onclick="handleGuestLogin()">
+            <i class="fa-solid fa-rocket"></i> 訪客模式快速體驗（免學號・直接試玩 15 關）
+          </button>
+
+          <div class="login-back-link">
+            <a href="index.html"><i class="fa-solid fa-arrow-left"></i> 回到 CyberCloud 雲端神偷特工隊主系統</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 畫面 2：15 關卡任務大廳 -->
+    <section id="lobbyScreen" class="screen-view hidden">
+      <div class="lobby-header">
+        <div class="lobby-tag"><i class="fa-solid fa-bolt"></i> GOOGLE SHEETS &amp; CHARTS 15-STAGE QUEST</div>
+        <h2 class="lobby-title">Google 試算表與圖表・15 關實戰特訓營</h2>
+        <p class="lobby-subtitle">
+          精選《班級成績單十大必學技巧》＋真實 15 人五科成績單（A1:J17），
+          <strong>共 15 關 × 每關 5 題（75 題）</strong>，結合<strong>模擬試算表實作、公式輸入、拖曳配對、步驟排列、圖表實驗室</strong>！
+        </p>
+
+        <!-- 總覽戰績條 -->
+        <div class="lobby-stats-strip">
+          <div class="stat-pill">
+            <span class="stat-k">已完成關卡</span>
+            <strong id="lobbyClearedCount" class="stat-v">0 / 15</strong>
+          </div>
+          <div class="stat-pill">
+            <span class="stat-k">15 關平均分</span>
+            <strong id="lobbyAvgScore" class="stat-v">0 分</strong>
+          </div>
+          <div class="stat-pill">
+            <span class="stat-k">限時規則</span>
+            <strong class="stat-v">基礎 40s / 進階 60s</strong>
+          </div>
+          <div class="stat-pill stat-pill-warn">
+            <span class="stat-k">機會限制</span>
+            <strong class="stat-v">每關最多 2 次機會</strong>
+          </div>
+          <button class="secondary-btn" onclick="copyOverallReceipt()">
+            <i class="fa-solid fa-copy"></i> 複製 15 關總成績憑證
+          </button>
+        </div>
+      </div>
+
+      <!-- 15 關卡片網格 -->
+      <div id="stagesGrid" class="stages-grid"></div>
+    </section>
+
+    <!-- 畫面 3：關卡作答畫面 -->
+    <section id="quizScreen" class="screen-view hidden">
+      <div class="quiz-topbar">
+        <div class="topbar-unit-info">
+          <span id="activeStageBadge" class="stage-num-pill">第 1 關</span>
+          <span id="activeStageTitle" class="active-unit-name">關卡名稱</span>
+          <span id="questionProgressText" class="active-progress-text">第 1 / 5 題</span>
+        </div>
+
+        <div class="topbar-status-hud">
+          <span class="hud-item" title="每關僅有 2 次正式挑戰機會">
+            <i class="fa-solid fa-ticket text-warning"></i> 本關第 <strong id="hudAttemptNum">1</strong> / 2 次機會
+          </span>
+          <span class="hud-item">
+            <i class="fa-solid fa-star text-success"></i> 目前得分：<strong id="liveScoreDisplay" style="color:var(--emerald-glow);">0</strong> / 100
+          </span>
+          <span class="hud-item">
+            <i class="fa-solid fa-fire text-orange"></i> 連擊：<strong id="comboDisplay">0</strong>
+          </span>
+          <button class="btn-ref-inline" onclick="openReferenceModal()" title="開啟班級成績單驗收對照板">
+            <i class="fa-solid fa-table"></i> 查成績單
+          </button>
+          <button class="btn-quit" onclick="confirmExitStage()" title="放棄本次作答返回大廳">
+            <i class="fa-solid fa-xmark"></i> 離開
+          </button>
+        </div>
+      </div>
+
+      <!-- 關卡進度條 -->
+      <div class="progress-bar-track">
+        <div id="progressBarFill" class="progress-bar-fill" style="width: 20%;"></div>
+      </div>
+
+      <!-- 動態 40s / 60s 倒數計時條 -->
+      <div class="question-timer-bar-wrap">
+        <div class="timer-info-row">
+          <span id="timerDifficultyLabel" class="timer-label">
+            <i class="fa-solid fa-stopwatch"></i> 限時作答：40 秒
+          </span>
+          <span id="questionTimerText" class="timer-countdown">40s</span>
+        </div>
+        <div class="timer-progress-track">
+          <div id="questionTimerBar" class="timer-progress-fill" style="width: 100%;"></div>
+        </div>
+      </div>
+
+      <!-- 題目互動主卡片 -->
+      <div class="quest-card">
+        <div id="questionContainer"></div>
+      </div>
+    </section>
+
+    <!-- 畫面 4：單關結算畫面 -->
+    <section id="resultScreen" class="screen-view hidden">
+      <div class="result-card-container">
+        <div class="result-header-badge">STAGE REPORT</div>
+        <h2 id="resultStageTitle" class="result-title">關卡結算報告</h2>
+        <div id="resultDetailsContainer"></div>
+      </div>
+    </section>
+
+    <!-- 畫面 5：教師管理後台（密碼 cyhs116admin） -->
+    <section id="adminScreen" class="screen-view hidden">
+      <div class="admin-panel-container">
+        <div class="admin-top-actions">
+          <button class="secondary-btn" onclick="showScreen('lobbyScreen')">
+            <i class="fa-solid fa-arrow-left"></i> 返回 15 關任務大廳
+          </button>
+          <div class="admin-btn-cluster">
+            <button class="primary-btn" onclick="exportScoresCSV()">
+              <i class="fa-solid fa-file-csv"></i> 匯出全班 15 關成績 (CSV)
+            </button>
+            <button class="secondary-btn" onclick="exportBackupJSON()">
+              <i class="fa-solid fa-download"></i> 備份資料庫 (JSON)
+            </button>
+            <label class="secondary-btn" style="cursor:pointer;">
+              <i class="fa-solid fa-upload"></i> 匯入合併 (JSON)
+              <input type="file" accept=".json" style="display:none;" onchange="importBackupJSON(event)">
+            </label>
+          </div>
+        </div>
+
+        <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師管理後台・15 關闖關紀錄與機會管理</h2>
+        <p class="section-desc">可篩選班級、檢視每位學生的 15 關最高分與剩餘次數，並於學生誤關視窗時一鍵重設該生關卡機會。</p>
+
+        <div class="admin-filter-row">
+          <select id="adminClassFilter" class="toolbar-select" onchange="renderAdminTable()">
+            <option value="">全部班級</option>
+          </select>
+          <input type="text" id="adminSearchInput" class="form-control" style="max-width:260px;" placeholder="搜尋姓名、座號或學號..." oninput="renderAdminTable()">
+        </div>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>班級</th>
+                <th>座號</th>
+                <th>姓名</th>
+                <th>學號</th>
+                <th>通關數</th>
+                <th>15關平均</th>
+                <th>各關成績 (S01~S15)</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="adminTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 彈窗：班級成績單 A1:J17 完整驗收對照板 -->
+  <div id="referenceModal" class="modal-overlay hidden" onclick="if(event.target===this) closeReferenceModal()">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-table"></i> 班級成績單完整圖檔資料 &amp; 十大技巧驗收對照（A1:J17）</h3>
+        <button class="modal-close-btn" onclick="closeReferenceModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="ref-kpi-grid">
+          <div class="ref-kpi"><span>🏆 第 1 名</span><strong>王八 (399分 / 79.8)</strong></div>
+          <div class="ref-kpi"><span>🥈 第 2 名</span><strong>林九 (396分 / 79.2)</strong></div>
+          <div class="ref-kpi"><span>🥉 第 3 名</span><strong>孫三 (388分 / 77.6)</strong></div>
+          <div class="ref-kpi"><span>⚠️ 不及格 (&lt;60)</span><strong>共 9 格（國3、數6）</strong></div>
+          <div class="ref-kpi"><span>📈 最高科平均</span><strong>社會 84.5 分</strong></div>
+          <div class="ref-kpi"><span>📉 最低科平均</span><strong>數學 59.1 分</strong></div>
+        </div>
+        <div class="ref-sheet-wrap" id="referenceSheetContainer"></div>
+        <div class="ref-tips-bar">
+          <strong>🔑 核心公式速查：</strong>
+          <code>H2: =SUM(C2:G2)</code> ｜
+          <code>I2: =AVERAGE(C2:G2)</code> ｜
+          <code>C17: =AVERAGE(C2:C16)</code> ｜
+          <code>J2: =RANK(H2, $H$2:$H$16)</code>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 載入題庫與核心引擎 -->
+  <script src="sheets-data.js?v=1.0.0"></script>
+  <script src="sheets-app.js?v=1.0.0"></script>
+</body>
+</html>
