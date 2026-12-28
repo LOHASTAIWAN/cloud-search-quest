@@ -5,16 +5,38 @@
 // 擬真 Google Sheets 實作沙盒、公式列 + F4 鎖定、拖曳配對、步驟排序、SVG 圖表實驗室
 // ============================================================================
 
-const MAX_STAGE_ATTEMPTS = 2;
+const MAX_STAGE_ATTEMPTS = 1; // 嚴格單次測驗：每關只能測驗一次（雲端跨機同步鎖定）
 const STORAGE_KEY_RECORDS = 'SHEETMASTER_RECORDS_V1';
 const STORAGE_KEY_SESSION = 'SHEETMASTER_SESSION_V1';
 const ADMIN_PASSCODE = 'cyhs116admin';
+const DEFAULT_CF_WORKER_URL = 'https://cybercloud-backend.fruit-a1-english.workers.dev';
+
+function getValidCloudUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const apiParam = params.get('cloud_api');
+    if (apiParam && (apiParam.startsWith('http://') || apiParam.startsWith('https://'))) {
+      localStorage.setItem('CYBERCLOUD_CF_URL', apiParam.trim());
+      return apiParam.trim();
+    }
+  } catch (e) {}
+  const saved = localStorage.getItem('CYBERCLOUD_CF_URL') || '';
+  if (!saved || saved.includes('meadow-xenon.workers.dev')) {
+    localStorage.setItem('CYBERCLOUD_CF_URL', DEFAULT_CF_WORKER_URL);
+    return DEFAULT_CF_WORKER_URL;
+  }
+  return saved;
+}
 
 const appState = {
   roster: [],
   currentStudent: null, // { class, seat, studentId, name, isGuest }
-  records: {},          // studentId -> { info, stages: { S01: { attempts, bestScore, lastScore, history:[] } } }
+  records: {},          // studentId -> { class, seat, name, studentId, stages: { S01: { attempts, bestScore, lastScore, history:[] } } }
   soundEnabled: true,
+  cfWorkerUrl: getValidCloudUrl(),
+  backupDbUrl: localStorage.getItem('CYBERCLOUD_BACKUP_URL') || '',
+  lastSubmitPayload: null,
+  cloudOnline: false,
 
   // 當前關卡作答狀態
   activeStageIdx: 0,
@@ -194,6 +216,195 @@ function getStudentRecord(student) {
   return appState.records[id];
 }
 
+// ============================================================================
+// 2.5 遠端雲端資料庫即時同步模組（Cloudflare Worker KV 零衝突同步 + 3 次重試 + 離線救援）
+// ============================================================================
+function updateCloudBadge(isOnline, customText = '') {
+  appState.cloudOnline = !!isOnline;
+  const el = document.getElementById('cloudStatusBadge');
+  if (!el) return;
+  if (isOnline) {
+    el.className = 'cloud-status-pill online';
+    el.innerHTML = `<i class="fa-solid fa-cloud-check"></i> ${customText || '雲端已同步連線'}`;
+  } else {
+    el.className = 'cloud-status-pill offline';
+    el.innerHTML = `<i class="fa-solid fa-cloud-exclamation"></i> ${customText || '離線暫存模式'}`;
+  }
+}
+
+async function syncToCloud(action, payload, maxRetries = 3) {
+  const url = appState.cfWorkerUrl;
+  const bodyStr = JSON.stringify({ action, data: payload, timestamp: Date.now() });
+
+  if (appState.backupDbUrl && appState.backupDbUrl !== url && ['log_login', 'submit_score', 'sync_recovery'].includes(action)) {
+    fetch(appState.backupDbUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: bodyStr,
+      cache: 'no-store'
+    }).catch(() => {});
+  }
+
+  if (!url) {
+    updateCloudBadge(false);
+    return false;
+  }
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: bodyStr,
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const resData = await res.json().catch(() => ({ success: true }));
+        if (resData.success !== false) {
+          updateCloudBadge(true);
+          return true;
+        }
+      }
+    } catch (err) {
+      console.warn(`雲端同步 (${action}) 第 ${attempt} 次失敗:`, err);
+    }
+    if (attempt < maxRetries) {
+      await new Promise(r => setTimeout(r, attempt * 450));
+    }
+  }
+  updateCloudBadge(false);
+  return false;
+}
+
+// 將雲端單一學生紀錄（STU:<id> 中的 S01~S20）無損合併進本機 appState.records
+function mergeCloudStudentIntoLocal(cloudStu) {
+  if (!cloudStu || !cloudStu.studentId) return;
+  const validStageIds = new Set(SHEETS_STAGES.map(s => s.stageId));
+  const rec = getStudentRecord({
+    class: cloudStu.class || '未知',
+    seat: cloudStu.seat || 0,
+    name: cloudStu.name || '未知',
+    studentId: String(cloudStu.studentId)
+  });
+
+  const cScores = cloudStu.unitScores || {};
+  const cAttempts = cloudStu.unitAttempts || {};
+  const cHist = cloudStu.unitHistory || {};
+
+  validStageIds.forEach(sId => {
+    const hasScore = cScores[sId] !== undefined && cScores[sId] !== null;
+    const hasAtt = cAttempts[sId] !== undefined && Number(cAttempts[sId]) > 0;
+    if (!hasScore && !hasAtt) return;
+
+    if (!rec.stages[sId]) {
+      rec.stages[sId] = { attempts: 0, bestScore: null, lastScore: null, history: [] };
+    }
+    const localSt = rec.stages[sId];
+    const cloudAtt = Math.max(hasAtt ? Number(cAttempts[sId]) : 0, hasScore ? 1 : 0);
+    localSt.attempts = Math.max(localSt.attempts || 0, cloudAtt);
+    if (hasScore) {
+      const cs = Number(cScores[sId]);
+      if (localSt.bestScore === null || cs > localSt.bestScore) localSt.bestScore = cs;
+      if (localSt.lastScore === null) localSt.lastScore = cs;
+    }
+    if (Array.isArray(cHist[sId]) && cHist[sId].length > 0 && localSt.history.length === 0) {
+      localSt.history = cHist[sId];
+    }
+  });
+}
+
+// 自動偵測本機是否有尚未上傳到雲端的 S01~S20 成績，並補傳救援
+async function recoverUnsyncedStageScores(student, cloudStu) {
+  if (!student || !student.studentId) return 0;
+  const rec = getStudentRecord(student);
+  const cScores = (cloudStu && cloudStu.unitScores) || {};
+  const cAttempts = (cloudStu && cloudStu.unitAttempts) || {};
+  let recovered = 0;
+
+  for (const stDef of SHEETS_STAGES) {
+    const sId = stDef.stageId;
+    const localSt = rec.stages[sId];
+    if (!localSt || (localSt.attempts <= 0 && localSt.bestScore === null)) continue;
+    const lScore = localSt.bestScore !== null ? Number(localSt.bestScore) : 0;
+    const cScore = cScores[sId];
+    const cAtt = Number(cAttempts[sId] || 0);
+    if (cScore === undefined || lScore > Number(cScore) || localSt.attempts > cAtt) {
+      const ok = await syncToCloud('sync_recovery', {
+        student: { class: rec.class, seat: rec.seat, name: rec.name, studentId: rec.studentId },
+        unitId: sId,
+        finalScore: lScore,
+        attemptNumber: Math.max(1, localSt.attempts || 1),
+        completedTime: new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }),
+        unitHistory: localSt.history || []
+      }, 2);
+      if (ok) recovered++;
+    }
+  }
+  return recovered;
+}
+
+// 拉取單一學生在雲端的最新測驗紀錄（防止換電腦或無痕視窗重複測驗）
+async function pullSingleStudentFromCloud(student) {
+  if (!student || !student.studentId || !appState.cfWorkerUrl) return false;
+  try {
+    const res = await fetch(appState.cfWorkerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'get_student_detail', studentId: student.studentId }),
+      cache: 'no-store'
+    });
+    if (!res.ok) { updateCloudBadge(false); return false; }
+    const data = await res.json();
+    if (data && data.success) {
+      updateCloudBadge(true);
+      if (data.student) {
+        mergeCloudStudentIntoLocal(data.student);
+        saveRecords();
+      }
+      await recoverUnsyncedStageScores(student, data.student);
+      return true;
+    }
+  } catch (err) {
+    console.warn('拉取雲端學生紀錄失敗:', err);
+    updateCloudBadge(false);
+  }
+  return false;
+}
+
+// 拉取全校雲端資料庫（教師後台同步）
+async function pullAllFromCloud() {
+  if (!appState.cfWorkerUrl) { updateCloudBadge(false); return { ok: false, count: 0 }; }
+  try {
+    const res = await fetch(appState.cfWorkerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'get_all_data' }),
+      cache: 'no-store'
+    });
+    if (!res.ok) { updateCloudBadge(false); return { ok: false, count: 0 }; }
+    const data = await res.json();
+    if (data && data.studentScores) {
+      Object.values(data.studentScores).forEach(stu => {
+        // 僅合併已有 S01~S20 紀錄或已存在於本機的學生
+        const hasSheetStage = SHEETS_STAGES.some(s =>
+          (stu.unitScores && stu.unitScores[s.stageId] !== undefined) ||
+          (stu.unitAttempts && stu.unitAttempts[s.stageId] > 0)
+        );
+        if (hasSheetStage || appState.records[stu.studentId]) {
+          mergeCloudStudentIntoLocal(stu);
+        }
+      });
+      saveRecords();
+      updateCloudBadge(true);
+      return { ok: true, count: Object.keys(appState.records).length };
+    }
+  } catch (err) {
+    console.warn('拉取全校雲端資料庫失敗:', err);
+    updateCloudBadge(false);
+  }
+  return { ok: false, count: 0 };
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   const savedTheme = localStorage.getItem('sheetmaster_theme') || 'fresh';
   document.body.setAttribute('data-theme', savedTheme);
@@ -215,7 +426,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.warn('無法載入 students.json', err);
   }
 
-  // 恢復正式學生登入階段（嚴格排除舊訪客工作階段）
+  // 靜默檢測雲端資料庫連線
+  fetch(appState.cfWorkerUrl, { method: 'GET', cache: 'no-store' })
+    .then(r => updateCloudBadge(r.ok))
+    .catch(() => updateCloudBadge(false));
+
+  // 恢復正式學生登入階段（嚴格排除舊訪客工作階段並同步雲端測驗狀態）
   try {
     const sessRaw = sessionStorage.getItem(STORAGE_KEY_SESSION);
     if (sessRaw) {
@@ -225,6 +441,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         updateStudentBadge();
         showScreen('lobbyScreen');
         renderLobby();
+        pullSingleStudentFromCloud(parsed).then(ok => {
+          if (ok) renderLobby();
+        });
         return;
       } else {
         sessionStorage.removeItem(STORAGE_KEY_SESSION);
@@ -252,12 +471,13 @@ function populateClassSelects() {
 // ============================================================================
 // 3. 學生身分登入與訪客模式
 // ============================================================================
-window.handleStudentLogin = function() {
+window.handleStudentLogin = async function() {
   const cls = document.getElementById('loginClass').value.trim();
   const seat = parseInt(document.getElementById('loginSeat').value, 10);
   const name = document.getElementById('loginName').value.trim();
   const sid = document.getElementById('loginId').value.trim();
   const errBox = document.getElementById('loginErrorMsg');
+  const btn = document.getElementById('btnDoLogin');
 
   if (!cls || isNaN(seat) || !name || !sid) {
     errBox.textContent = '⚠️ 請完整填寫班級、座號、姓名與正式學號四個欄位！';
@@ -278,15 +498,32 @@ window.handleStudentLogin = function() {
   }
 
   errBox.classList.add('hidden');
-  appState.currentStudent = { ...matched, isGuest: false };
+  const origBtnHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 正在同步雲端測驗紀錄…';
+  }
+
+  const loginTimeStr = new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+  appState.currentStudent = { ...matched, isGuest: false, loginTime: loginTimeStr };
   sessionStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(appState.currentStudent));
   getStudentRecord(appState.currentStudent);
   saveRecords();
+
+  // 先從雲端拉取該生已測驗紀錄（防止換機重考），並寫入登入日誌
+  await pullSingleStudentFromCloud(appState.currentStudent);
+  syncToCloud('log_login', appState.currentStudent, 2);
+
+  if (btn) {
+    btn.disabled = false;
+    btn.innerHTML = origBtnHtml;
+  }
+
   updateStudentBadge();
   sfx.correct();
   showScreen('lobbyScreen');
   renderLobby();
-  showToast(`歡迎 ${matched.class} ${matched.name} 進入試算表特訓營！`);
+  showToast(`歡迎 ${matched.class} ${matched.name}！已同步雲端測驗紀錄`);
 };
 
 function updateStudentBadge() {
@@ -336,9 +573,9 @@ function renderLobby() {
       attemptedStages++;
     }
 
-    const chanceCls = remaining === 2 ? 'chance-2' : remaining === 1 ? 'chance-1' : 'chance-0';
-    const chanceText = remaining > 0 ? `剩餘 ${remaining} / ${MAX_STAGE_ATTEMPTS} 次機會` : '已用完 2 次機會';
-    const scoreText = st.bestScore !== null ? `${st.bestScore} 分` : '尚未挑戰';
+    const chanceCls = remaining > 0 ? 'chance-2' : 'chance-0';
+    const chanceText = remaining > 0 ? '尚未測驗（限 1 次）' : '已測驗完成（鎖定）';
+    const scoreText = st.bestScore !== null ? `${st.bestScore} 分` : (exhausted ? '0 分（中途離開）' : '尚未測驗');
 
     const card = document.createElement('div');
     card.className = `stage-card ${exhausted ? 'exhausted' : ''}`;
@@ -353,13 +590,13 @@ function renderLobby() {
       </div>
       <p class="stage-desc">${escapeHtml(stage.subtitle)}</p>
       <div class="stage-meta-row">
-        <span>最佳成績：<strong style="color:var(--emerald-glow);">${scoreText}</strong></span>
+        <span>正式成績：<strong style="color:var(--emerald-glow);">${scoreText}</strong></span>
         <span class="chance-badge ${chanceCls}">${chanceText}</span>
       </div>
       <button class="start-stage-btn" ${exhausted ? 'disabled' : ''} onclick="startStage(${idx})">
         ${exhausted
-          ? '<i class="fa-solid fa-lock"></i> 本關 2 次機會已用畢'
-          : `<i class="fa-solid fa-play"></i> ${st.attempts === 0 ? '開始第 1 次挑戰' : '使用最後第 2 次機會'}（5 題隨機）`
+          ? '<i class="fa-solid fa-lock"></i> 本關已完成測驗（限測一次）'
+          : '<i class="fa-solid fa-play"></i> 開始正式測驗（僅限 1 次・5 題隨機）'
         }
       </button>
     `;
@@ -372,11 +609,15 @@ function renderLobby() {
 }
 
 // ============================================================================
-// 5. 開始關卡（強制檢查 2 次機會、題目隨機洗牌、記錄本次挑戰）
+// 5. 開始關卡（強制檢查雲端＋本機僅限測驗 1 次、立即寫入雲端鎖定、題目隨機洗牌）
 // ============================================================================
-window.startStage = function(stageIdx) {
+window.startStage = async function(stageIdx) {
   const stage = SHEETS_STAGES[stageIdx];
   if (!stage || !appState.currentStudent) return;
+
+  // 開考前向雲端複驗最新狀態，杜絕跨裝置/多分頁重複作答
+  await pullSingleStudentFromCloud(appState.currentStudent);
+
   const rec = getStudentRecord(appState.currentStudent);
   if (!rec.stages[stage.stageId]) {
     rec.stages[stage.stageId] = { attempts: 0, bestScore: null, lastScore: null, history: [] };
@@ -385,13 +626,21 @@ window.startStage = function(stageIdx) {
 
   if (st.attempts >= MAX_STAGE_ATTEMPTS) {
     sfx.wrong();
-    showToast('⚠️ 本關 2 次機會已用畢！如需重測請洽老師於後台解鎖。');
+    renderLobby();
+    showToast('🔒 本關已測驗過！每關嚴格限制只能測驗一次。');
     return;
   }
 
-  // 立即扣抵 1 次機會（防重整洗分）
-  st.attempts += 1;
+  // 立即於本機與雲端鎖定本次測驗（防重整洗分、防中途關分頁換機重考）
+  st.attempts = 1;
   saveRecords();
+  syncToCloud('sync_recovery', {
+    student: appState.currentStudent,
+    unitId: stage.stageId,
+    finalScore: 0,
+    attemptNumber: 1,
+    completedTime: new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }) + ' (作答中)'
+  }, 2);
 
   appState.activeStageIdx = stageIdx;
   appState.currentAttemptNum = st.attempts;
@@ -409,7 +658,7 @@ window.startStage = function(stageIdx) {
 };
 
 window.confirmExitStage = function() {
-  if (confirm('確定要中途離開本關嗎？請注意：本次挑戰機會已被計入（每關僅有 2 次機會）。')) {
+  if (confirm('⚠️ 確定要中途放棄離開嗎？每關嚴格「只能測驗一次」，中途離開將無法重新挑戰本關！')) {
     stopTimers();
     showScreen('lobbyScreen');
     renderLobby();
@@ -512,7 +761,8 @@ function updateQuizHud() {
   document.getElementById('activeStageBadge').textContent = `第 ${stage.stageNum} 關`;
   document.getElementById('activeStageTitle').textContent = stage.title;
   document.getElementById('questionProgressText').textContent = `第 ${appState.activeQIdx + 1} / ${appState.activeQuestions.length} 題`;
-  document.getElementById('hudAttemptNum').textContent = appState.currentAttemptNum;
+  const hudAtt = document.getElementById('hudAttemptNum');
+  if (hudAtt) hudAtt.textContent = appState.currentAttemptNum;
   document.getElementById('liveScoreDisplay').textContent = appState.liveScore;
   document.getElementById('comboDisplay').textContent = appState.combo;
   const pct = ((appState.activeQIdx + 1) / appState.activeQuestions.length) * 100;
@@ -1563,16 +1813,30 @@ function concludeStage() {
   const stage = SHEETS_STAGES[appState.activeStageIdx];
   const score = appState.liveScore;
   const elapsed = Math.max(1, Math.round((Date.now() - appState.stageStartTime) / 1000));
-  const timeStr = new Date().toLocaleString('zh-TW', { hour12: false });
+  const timeStr = new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
 
   const rec = getStudentRecord(appState.currentStudent);
   const st = rec.stages[stage.stageId];
+  st.attempts = Math.max(1, st.attempts || 1);
   st.lastScore = score;
   if (st.bestScore === null || score > st.bestScore) st.bestScore = score;
-  st.history.push({ attempt: appState.currentAttemptNum, score, elapsed, time: timeStr });
+  st.history.push({ attempt: 1, score, elapsed, time: timeStr });
   saveRecords();
 
-  const remaining = Math.max(0, MAX_STAGE_ATTEMPTS - st.attempts);
+  // 即時將本關正式成績同步至 Cloudflare Worker 雲端資料庫（使用 sync_recovery 確保單次測驗次數精準為 1 且保留成績與歷程）
+  const submitPayload = {
+    student: appState.currentStudent,
+    unitId: stage.stageId,
+    unitTitle: `第${stage.stageNum}關_${stage.title}`,
+    finalScore: score,
+    attemptNumber: 1,
+    completedTime: timeStr,
+    timeSpentSec: elapsed,
+    unitHistory: [{ attempt: 1, score, time: timeStr, timestamp: Date.now() }],
+    results: appState.stageResults
+  };
+  appState.lastSubmitPayload = submitPayload;
+
   if (score >= 60) {
     sfx.fanfare();
     triggerStageCelebration(stage, score);
@@ -1590,11 +1854,17 @@ function concludeStage() {
   }).join('');
 
   const nextStageIdx = appState.activeStageIdx + 1;
+  const nextStageRec = nextStageIdx < SHEETS_STAGES.length ? rec.stages[SHEETS_STAGES[nextStageIdx].stageId] : null;
+  const canStartNext = nextStageIdx < SHEETS_STAGES.length && (!nextStageRec || nextStageRec.attempts < MAX_STAGE_ATTEMPTS);
+
   document.getElementById('resultDetailsContainer').innerHTML = `
     <div class="result-score-big">${score} <span style="font-size:1.2rem;color:var(--text-muted);">/ 100 分</span></div>
-    <p style="color:var(--text-muted);font-size:0.9rem;">
-      系統保留最高分：<strong style="color:var(--emerald-glow);">${st.bestScore} 分</strong> ｜
-      本次為第 ${appState.currentAttemptNum} / ${MAX_STAGE_ATTEMPTS} 次機會（剩餘 ${remaining} 次）｜
+    <div id="resultCloudBadge" class="result-cloud-badge syncing">
+      <i class="fa-solid fa-spinner fa-spin"></i> 正在將成績同步至雲端資料庫…
+    </div>
+    <p style="color:var(--text-muted);font-size:0.9rem;margin-top:6px;">
+      正式鎖定成績：<strong style="color:var(--emerald-glow);">${st.bestScore} 分</strong> ｜
+      每關嚴格限測 1 次（已鎖定）｜
       作答耗時：${elapsed} 秒
     </p>
     <div class="result-matrix-grid">${matrixHtml}</div>
@@ -1602,12 +1872,7 @@ function concludeStage() {
       <button class="secondary-btn" onclick="showScreen('lobbyScreen');renderLobby();">
         <i class="fa-solid fa-grid-2"></i> 返回 ${SHEETS_STAGES.length} 關大廳
       </button>
-      ${remaining > 0 ? `
-        <button class="secondary-btn" style="border-color:var(--amber-glow);color:var(--amber-glow);" onclick="startStage(${appState.activeStageIdx})">
-          <i class="fa-solid fa-rotate-right"></i> 使用第 2 次機會挑戰高分
-        </button>
-      ` : ''}
-      ${nextStageIdx < SHEETS_STAGES.length ? `
+      ${canStartNext ? `
         <button class="primary-btn" onclick="startStage(${nextStageIdx})">
           前進第 ${nextStageIdx + 1} 關 ➔
         </button>
@@ -1619,7 +1884,35 @@ function concludeStage() {
   `;
 
   showScreen('resultScreen');
+
+  syncToCloud('sync_recovery', submitPayload, 3).then(ok => {
+    updateResultCloudBadge(ok);
+  });
 }
+
+function updateResultCloudBadge(ok) {
+  const el = document.getElementById('resultCloudBadge');
+  if (!el) return;
+  if (ok) {
+    el.className = 'result-cloud-badge ok';
+    el.innerHTML = '<i class="fa-solid fa-cloud-check"></i> 成績已即時同步至雲端資料庫（全校教師後台可見）';
+  } else {
+    el.className = 'result-cloud-badge fail';
+    el.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> 雲端暫時無法連線（已暫存本機） <button type="button" onclick="retrySubmitLastScore()" style="margin-left:6px;padding:2px 8px;border-radius:6px;border:none;background:#e11d48;color:#fff;font-weight:700;cursor:pointer;">🔄 重新上傳</button>`;
+  }
+}
+
+window.retrySubmitLastScore = async function() {
+  if (!appState.lastSubmitPayload) return;
+  const el = document.getElementById('resultCloudBadge');
+  if (el) {
+    el.className = 'result-cloud-badge syncing';
+    el.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 正在重新上傳成績至雲端…';
+  }
+  const ok = await syncToCloud('sync_recovery', appState.lastSubmitPayload, 3);
+  updateResultCloudBadge(ok);
+  showToast(ok ? '✅ 成績補傳雲端成功！' : '❌ 仍無法連線雲端，請稍後再試或先複製成績憑證');
+};
 
 // ============================================================================
 // 14. 班級成績單 A1:J17 驗收對照彈窗 + 憑證複製 + 教師後台
@@ -1739,7 +2032,7 @@ window.copyOverallReceipt = function() {
     .catch(() => prompt('請手動複製以下憑證：', text));
 };
 
-window.openAdminPortal = function() {
+window.openAdminPortal = async function() {
   const pwd = prompt('請輸入教師後台管理密碼：');
   if (pwd === null) return;
   if (pwd !== ADMIN_PASSCODE) {
@@ -1750,6 +2043,30 @@ window.openAdminPortal = function() {
   stopTimers();
   showScreen('adminScreen');
   renderAdminTable();
+  const res = await pullAllFromCloud();
+  if (res.ok) {
+    renderAdminTable();
+    showToast(`☁️ 已從雲端同步最新成績（共 ${res.count} 位學生有試算表闖關紀錄）`);
+  }
+};
+
+window.pullFromCloudAdmin = async function(btnEl) {
+  const orig = btnEl ? btnEl.innerHTML : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 同步中…';
+  }
+  const res = await pullAllFromCloud();
+  if (btnEl) {
+    btnEl.disabled = false;
+    btnEl.innerHTML = orig;
+  }
+  renderAdminTable();
+  if (res.ok) {
+    showToast(`☁️ 雲端同步完成！目前共 ${res.count} 位學生試算表紀錄`);
+  } else {
+    alert('❌ 無法連線至雲端資料庫，請檢查網路後重試。');
+  }
 };
 
 window.renderAdminTable = function() {

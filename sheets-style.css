@@ -124,6 +124,43 @@ body {
   border-radius: 999px;
 }
 
+.cloud-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.75);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.cloud-status-pill.online {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #059669;
+}
+.cloud-status-pill.offline {
+  background: rgba(244, 63, 94, 0.15);
+  border-color: rgba(244, 63, 94, 0.5);
+  color: #e11d48;
+}
+.result-cloud-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  margin: 8px 0 6px;
+}
+.result-cloud-badge.syncing { background: rgba(56, 189, 248, 0.16); color: #0284c7; border: 1px solid rgba(56, 189, 248, 0.4); }
+.result-cloud-badge.ok { background: rgba(16, 185, 129, 0.16); color: #059669; border: 1px solid rgba(16, 185, 129, 0.45); }
+.result-cloud-badge.fail { background: rgba(244, 63, 94, 0.16); color: #e11d48; border: 1px solid rgba(244, 63, 94, 0.45); }
+
 .nav-tool-btn, .nav-admin-btn, .nav-logout-btn {
   background: rgba(30, 41, 59, 0.78);
   border: 1px solid rgba(148, 163, 184, 0.25);

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.2.0">
+  <link rel="stylesheet" href="sheets-style.css?v=1.3.0">
 </head>
 <body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
@@ -31,6 +31,11 @@
 
       <div class="agent-status-bar">
         <div id="studentBadgeSlot" class="student-badge-slot"></div>
+
+        <!-- 雲端資料庫連線狀態指示燈 -->
+        <span id="cloudStatusBadge" class="cloud-status-pill connecting" title="遠端雲端成績資料庫連線狀態">
+          <i class="fa-solid fa-cloud"></i> 雲端連線中…
+        </span>
 
         <!-- 成績單對照表彈窗 -->
         <button class="nav-tool-btn" onclick="openReferenceModal()" title="查看班級成績單圖檔與關鍵驗收數據">
@@ -62,7 +67,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.2 | 2026-12-28 13:00
+          v1.3 | 2026-12-28 13:50
         </div>
       </div>
     </div>
@@ -78,7 +83,7 @@
         </div>
         <h2 class="login-title">試算表特工身分登入</h2>
         <p class="login-subtitle">
-          請如實輸入學校 115 級正式名條資料（班級、座號、姓名、正式學號），系統將驗證身分並完整保存 20 關成績與「每關 2 次機會」紀錄。
+          請如實輸入學校 115 級正式名條資料（班級、座號、姓名、正式學號），系統將驗證身分並即時與雲端資料庫雙向同步 20 關正式成績（<strong>每關僅限測驗一次</strong>）。
         </p>
 
         <div class="login-form">
@@ -144,8 +149,8 @@
             <strong class="stat-v">基礎 40s / 進階 60s</strong>
           </div>
           <div class="stat-pill stat-pill-warn">
-            <span class="stat-k">機會限制</span>
-            <strong class="stat-v">每關最多 2 次機會</strong>
+            <span class="stat-k">測驗規則</span>
+            <strong class="stat-v">每關限測驗 1 次（雲端鎖定）</strong>
           </div>
           <button class="secondary-btn" onclick="copyOverallReceipt()">
             <i class="fa-solid fa-copy"></i> 複製 20 關總成績憑證
@@ -167,8 +172,8 @@
         </div>
 
         <div class="topbar-status-hud">
-          <span class="hud-item" title="每關僅有 2 次正式挑戰機會">
-            <i class="fa-solid fa-ticket text-warning"></i> 本關第 <strong id="hudAttemptNum">1</strong> / 2 次機會
+          <span class="hud-item" title="每關僅有 1 次正式測驗機會，完賽即時同步雲端">
+            <i class="fa-solid fa-lock text-warning"></i> 正式測驗（<strong>僅限 1 次</strong>）
           </span>
           <span class="hud-item">
             <i class="fa-solid fa-star text-success"></i> 目前得分：<strong id="liveScoreDisplay" style="color:var(--emerald-glow);">0</strong> / 100
@@ -222,11 +227,14 @@
     <section id="adminScreen" class="screen-view hidden">
       <div class="admin-panel-container">
         <div class="admin-top-actions">
-          <button class="secondary-btn" onclick="showScreen('lobbyScreen')">
+          <button class="secondary-btn" onclick="showScreen('lobbyScreen');renderLobby();">
             <i class="fa-solid fa-arrow-left"></i> 返回 20 關任務大廳
           </button>
           <div class="admin-btn-cluster">
-            <button class="primary-btn" onclick="exportScoresCSV()">
+            <button class="primary-btn" id="btnCloudPullAdmin" onclick="pullFromCloudAdmin(this)">
+              <i class="fa-solid fa-rotate"></i> 雲端同步最新數據
+            </button>
+            <button class="secondary-btn" onclick="exportScoresCSV()">
               <i class="fa-solid fa-file-csv"></i> 匯出全班 20 關成績 (CSV)
             </button>
             <button class="secondary-btn" onclick="exportBackupJSON()">
@@ -239,8 +247,8 @@
           </div>
         </div>
 
-        <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師管理後台・20 關闖關紀錄與機會管理</h2>
-        <p class="section-desc">可篩選班級、檢視每位學生的 20 關最高分與剩餘次數，並於學生誤關視窗時一鍵重設該生關卡機會。</p>
+        <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師管理後台・20 關雲端同步成績中心</h2>
+        <p class="section-desc">已串接 Cloudflare 雲端資料庫即時同步全校成績；每位學生每關嚴格限制測驗 1 次（跨機鎖定），老師可同步最新雲端數據並匯出全班報表。</p>
 
         <div class="admin-filter-row">
           <select id="adminClassFilter" class="toolbar-select" onchange="renderAdminTable()">
@@ -330,7 +338,7 @@
   </div>
 
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.2.0"></script>
-  <script src="sheets-app.js?v=1.2.0"></script>
+  <script src="sheets-data.js?v=1.3.0"></script>
+  <script src="sheets-app.js?v=1.3.0"></script>
 </body>
 </html>
