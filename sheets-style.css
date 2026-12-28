@@ -831,6 +831,56 @@ body {
 }
 .gs-f4-btn:hover { background: #fde68a; }
 
+.gs-snippet-bar {
+  background: #f8fafc;
+  border-bottom: 1px solid #cbd5e1;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gs-snippet-chip {
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  color: #1e40af;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.gs-snippet-chip:hover { background: #dbeafe; border-color: #2563eb; transform: translateY(-1px); }
+
+.ref-tab-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ref-tab-btn {
+  flex: 1;
+  min-width: 220px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-glow);
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-muted);
+  font-weight: 800;
+  font-size: 0.84rem;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.18s;
+}
+.ref-tab-btn.active {
+  background: linear-gradient(135deg, #10b981, #0ea5e9);
+  color: #ffffff;
+  border-color: transparent;
+}
+
 .gsheet-grid-wrap {
   overflow-x: auto;
   max-height: 360px;

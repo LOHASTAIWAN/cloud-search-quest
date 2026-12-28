@@ -4,12 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <title>SheetMaster 試算表與圖表特工隊｜國中資訊科技 15 關互動實戰</title>
+  <title>SheetMaster 試算表與圖表特工隊｜國中資訊科技 20 關互動實戰</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.1.0">
+  <link rel="stylesheet" href="sheets-style.css?v=1.2.0">
 </head>
 <body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
@@ -25,7 +25,7 @@
         </div>
         <div class="brand-text">
           <h1>SheetMaster 試算表與圖表特工隊</h1>
-          <p>國中資訊科技・Google 試算表十大技巧 15 關實作闖關</p>
+          <p>國中資訊科技・Google 試算表十大技巧 ＋ 5 大跨分頁 20 關實作闖關</p>
         </div>
       </div>
 
@@ -62,7 +62,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.1 | 2026-12-16 09:05
+          v1.2 | 2026-12-28 13:00
         </div>
       </div>
     </div>
@@ -78,7 +78,7 @@
         </div>
         <h2 class="login-title">試算表特工身分登入</h2>
         <p class="login-subtitle">
-          請如實輸入學校 115 級正式名條資料（班級、座號、姓名、正式學號），系統將驗證身分並完整保存 15 關成績與「每關 2 次機會」紀錄。
+          請如實輸入學校 115 級正式名條資料（班級、座號、姓名、正式學號），系統將驗證身分並完整保存 20 關成績與「每關 2 次機會」紀錄。
         </p>
 
         <div class="login-form">
@@ -109,7 +109,7 @@
           <div id="loginErrorMsg" class="error-msg-box hidden"></div>
 
           <button id="btnDoLogin" class="btn-primary-large" onclick="handleStudentLogin()">
-            <i class="fa-solid fa-key"></i> 驗證名條並進入 15 關任務大廳
+            <i class="fa-solid fa-key"></i> 驗證名條並進入 20 關任務大廳
           </button>
 
           <div class="login-back-link">
@@ -122,21 +122,21 @@
     <!-- 畫面 2：15 關卡任務大廳 -->
     <section id="lobbyScreen" class="screen-view hidden">
       <div class="lobby-header">
-        <div class="lobby-tag"><i class="fa-solid fa-bolt"></i> GOOGLE SHEETS &amp; CHARTS 15-STAGE QUEST</div>
-        <h2 class="lobby-title">Google 試算表與圖表・15 關實戰特訓營</h2>
+        <div class="lobby-tag"><i class="fa-solid fa-bolt"></i> GOOGLE SHEETS &amp; CHARTS 20-STAGE QUEST</div>
+        <h2 class="lobby-title">Google 試算表與圖表・20 關全能特訓營</h2>
         <p class="lobby-subtitle">
-          精選《班級成績單十大必學技巧》＋真實 15 人五科成績單（A1:J17），
-          <strong>共 15 關 × 每關 5 題（75 題）</strong>，結合<strong>模擬試算表實作、公式輸入、拖曳配對、步驟排列、圖表實驗室</strong>！
+          涵蓋《班級成績單十大必學技巧（第 1～15 關）》＋《5 個跨分頁進階函數實戰：IFS / COUNTIF / MIN防呆 / XLOOKUP / MAX-MIN 偏科偵測（第 16～20 關）》，
+          <strong>共 20 關 × 每關 5 題（100 題）</strong>，結合<strong>模擬試算表實作、公式輸入、拖曳配對、步驟排列、圖表實驗室</strong>！
         </p>
 
         <!-- 總覽戰績條 -->
         <div class="lobby-stats-strip">
           <div class="stat-pill">
             <span class="stat-k">已完成關卡</span>
-            <strong id="lobbyClearedCount" class="stat-v">0 / 15</strong>
+            <strong id="lobbyClearedCount" class="stat-v">0 / 20</strong>
           </div>
           <div class="stat-pill">
-            <span class="stat-k">15 關平均分</span>
+            <span class="stat-k">20 關平均分</span>
             <strong id="lobbyAvgScore" class="stat-v">0 分</strong>
           </div>
           <div class="stat-pill">
@@ -148,7 +148,7 @@
             <strong class="stat-v">每關最多 2 次機會</strong>
           </div>
           <button class="secondary-btn" onclick="copyOverallReceipt()">
-            <i class="fa-solid fa-copy"></i> 複製 15 關總成績憑證
+            <i class="fa-solid fa-copy"></i> 複製 20 關總成績憑證
           </button>
         </div>
       </div>
@@ -223,11 +223,11 @@
       <div class="admin-panel-container">
         <div class="admin-top-actions">
           <button class="secondary-btn" onclick="showScreen('lobbyScreen')">
-            <i class="fa-solid fa-arrow-left"></i> 返回 15 關任務大廳
+            <i class="fa-solid fa-arrow-left"></i> 返回 20 關任務大廳
           </button>
           <div class="admin-btn-cluster">
             <button class="primary-btn" onclick="exportScoresCSV()">
-              <i class="fa-solid fa-file-csv"></i> 匯出全班 15 關成績 (CSV)
+              <i class="fa-solid fa-file-csv"></i> 匯出全班 20 關成績 (CSV)
             </button>
             <button class="secondary-btn" onclick="exportBackupJSON()">
               <i class="fa-solid fa-download"></i> 備份資料庫 (JSON)
@@ -239,8 +239,8 @@
           </div>
         </div>
 
-        <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師管理後台・15 關闖關紀錄與機會管理</h2>
-        <p class="section-desc">可篩選班級、檢視每位學生的 15 關最高分與剩餘次數，並於學生誤關視窗時一鍵重設該生關卡機會。</p>
+        <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師管理後台・20 關闖關紀錄與機會管理</h2>
+        <p class="section-desc">可篩選班級、檢視每位學生的 20 關最高分與剩餘次數，並於學生誤關視窗時一鍵重設該生關卡機會。</p>
 
         <div class="admin-filter-row">
           <select id="adminClassFilter" class="toolbar-select" onchange="renderAdminTable()">
@@ -258,8 +258,8 @@
                 <th>姓名</th>
                 <th>學號</th>
                 <th>通關數</th>
-                <th>15關平均</th>
-                <th>各關成績 (S01~S15)</th>
+                <th>20關平均</th>
+                <th>各關成績 (S01~S20)</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -270,36 +270,67 @@
     </section>
   </main>
 
-  <!-- 彈窗：班級成績單 A1:J17 完整驗收對照板 -->
+  <!-- 彈窗：雙版本班級成績單完整驗收對照板（15人基礎表 + 10人跨分頁主表） -->
   <div id="referenceModal" class="modal-overlay hidden" onclick="if(event.target===this) closeReferenceModal()">
     <div class="modal-card modal-card-lg">
       <div class="modal-header">
-        <h3><i class="fa-solid fa-table"></i> 班級成績單完整圖檔資料 &amp; 十大技巧驗收對照（A1:J17）</h3>
+        <h3><i class="fa-solid fa-table"></i> 班級成績單完整圖檔資料 &amp; 驗收對照板</h3>
         <button class="modal-close-btn" onclick="closeReferenceModal()">✕</button>
       </div>
       <div class="modal-body">
-        <div class="ref-kpi-grid">
-          <div class="ref-kpi"><span>🏆 第 1 名</span><strong>王八 (399分 / 79.8)</strong></div>
-          <div class="ref-kpi"><span>🥈 第 2 名</span><strong>林九 (396分 / 79.2)</strong></div>
-          <div class="ref-kpi"><span>🥉 第 3 名</span><strong>孫三 (388分 / 77.6)</strong></div>
-          <div class="ref-kpi"><span>⚠️ 不及格 (&lt;60)</span><strong>共 9 格（國3、數6）</strong></div>
-          <div class="ref-kpi"><span>📈 最高科平均</span><strong>社會 84.5 分</strong></div>
-          <div class="ref-kpi"><span>📉 最低科平均</span><strong>數學 59.1 分</strong></div>
+        <div class="ref-tab-bar">
+          <button type="button" class="ref-tab-btn active" id="refTab15" onclick="switchRefTab('15')">
+            📋 基礎班級成績單（A1:J17・15 人・第 1～15 關）
+          </button>
+          <button type="button" class="ref-tab-btn" id="refTab10" onclick="switchRefTab('10')">
+            🗂️ 一年甲班「學生成績表」（A1:J12・10 人・第 16～20 關）
+          </button>
         </div>
-        <div class="ref-sheet-wrap" id="referenceSheetContainer"></div>
-        <div class="ref-tips-bar">
-          <strong>🔑 核心公式速查：</strong>
-          <code>H2: =SUM(C2:G2)</code> ｜
-          <code>I2: =AVERAGE(C2:G2)</code> ｜
-          <code>C17: =AVERAGE(C2:C16)</code> ｜
-          <code>J2: =RANK(H2, $H$2:$H$16)</code>
+
+        <div id="refPanel15">
+          <div class="ref-kpi-grid">
+            <div class="ref-kpi"><span>🏆 第 1 名</span><strong>王八 (399分 / 79.8)</strong></div>
+            <div class="ref-kpi"><span>🥈 第 2 名</span><strong>林九 (396分 / 79.2)</strong></div>
+            <div class="ref-kpi"><span>🥉 第 3 名</span><strong>孫三 (388分 / 77.6)</strong></div>
+            <div class="ref-kpi"><span>⚠️ 不及格 (&lt;60)</span><strong>共 9 格（國3、數6）</strong></div>
+            <div class="ref-kpi"><span>📈 最高科平均</span><strong>社會 84.5 分</strong></div>
+            <div class="ref-kpi"><span>📉 最低科平均</span><strong>數學 59.1 分</strong></div>
+          </div>
+          <div class="ref-sheet-wrap" id="referenceSheetContainer" style="margin-top:10px;"></div>
+          <div class="ref-tips-bar" style="margin-top:10px;">
+            <strong>🔑 十大基礎技巧核心公式：</strong>
+            <code>H2: =SUM(C2:G2)</code> ｜
+            <code>I2: =AVERAGE(C2:G2)</code> ｜
+            <code>C17: =AVERAGE(C2:C16)</code> ｜
+            <code>J2: =RANK(H2, $H$2:$H$16)</code>
+          </div>
+        </div>
+
+        <div id="refPanel10" class="hidden">
+          <div class="ref-kpi-grid">
+            <div class="ref-kpi"><span>🏆 唯一甲等/最高</span><strong>8 號 佩蓉 (399分 / 平均80)</strong></div>
+            <div class="ref-kpi"><span>📉 數學平均/及格率</span><strong>57.9 分 / 60% (4人不及格)</strong></div>
+            <div class="ref-kpi"><span>📈 社會平均/國文及格</span><strong>社會 87.9 / 國文 90%</strong></div>
+            <div class="ref-kpi"><span>➕ 英文送分 +2 平均</span><strong>74.5 ➔ 76.5 分</strong></div>
+            <div class="ref-kpi"><span>⚡ 全班偏科王</span><strong>5 號 俊豪 (差 46 分)</strong></div>
+            <div class="ref-kpi"><span>🔍 查詢器驗證</span><strong>7號 家宏 (數45 / 總355)</strong></div>
+          </div>
+          <div class="ref-sheet-wrap" id="referenceSheetContainer10" style="margin-top:10px;"></div>
+          <div class="ref-tips-bar" style="margin-top:10px;">
+            <strong>🔑 5 個對應分頁核心公式：</strong><br>
+            1_等第轉換：<code>=IFS('學生成績表'!I2&gt;=90,"優",'學生成績表'!I2&gt;=80,"甲",'學生成績表'!I2&gt;=70,"乙",'學生成績表'!I2&gt;=60,"丙",TRUE,"丁")</code><br>
+            2_不及格與及格率：<code>=COUNTIF('學生成績表'!C$2:C$11,"&lt;60")</code> ｜ <code>=COUNTIF('學生成績表'!C$2:C$11,"&gt;=60")/10</code><br>
+            3_英文送分2分：<code>=MIN(100,'學生成績表'!D2+2)</code> ｜
+            4_個人成績查詢器：<code>=XLOOKUP(B2,'學生成績表'!$A$2:$A$11,'學生成績表'!$B$2:$B$11,"請選座號")</code><br>
+            5_偏科王偵測：<code>=MAX('學生成績表'!C2:G2)</code> ｜ <code>=MIN('學生成績表'!C2:G2)</code> ｜ <code>=C2-D2</code>
+          </div>
         </div>
       </div>
     </div>
   </div>
 
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.1.0"></script>
-  <script src="sheets-app.js?v=1.1.0"></script>
+  <script src="sheets-data.js?v=1.2.0"></script>
+  <script src="sheets-app.js?v=1.2.0"></script>
 </body>
 </html>

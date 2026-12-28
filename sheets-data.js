@@ -41,6 +41,34 @@ const CLASS_GRADEBOOK = {
   ]
 };
 
+// 一年甲班 10 人學生成績表（對應《5 個對應分頁練習題與答案參考》，主工作表名稱：學生成績表，範圍 A1:J12）
+const CLASS_GRADEBOOK_10 = {
+  sheetName: '學生成績表',
+  headers: ['座號', '姓名', '國文', '英文', '數學', '社會', '自然', '總分', '平均', '名次'],
+  colLetters: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'],
+  students: [
+    { row: 2,  seat: 1,  name: '哲宇', scores: [65, 80, 60, 90, 70], sum: 365, avg: 73.0, avgInt: 73, rank: 6,  grade: '乙', max: 90, min: 60, diff: 30 },
+    { row: 3,  seat: 2,  name: '亭安', scores: [70, 75, 70, 95, 75], sum: 385, avg: 77.0, avgInt: 77, rank: 4,  grade: '乙', max: 95, min: 70, diff: 25 },
+    { row: 4,  seat: 3,  name: '雅婷', scores: [81, 84, 62, 85, 76], sum: 388, avg: 77.6, avgInt: 78, rank: 3,  grade: '乙', max: 85, min: 62, diff: 23 },
+    { row: 5,  seat: 4,  name: '志偉', scores: [59, 76, 64, 91, 74], sum: 364, avg: 72.8, avgInt: 73, rank: 7,  grade: '乙', max: 91, min: 59, diff: 32 },
+    { row: 6,  seat: 5,  name: '俊豪', scores: [67, 66, 50, 96, 71], sum: 350, avg: 70.0, avgInt: 70, rank: 9,  grade: '乙', max: 96, min: 50, diff: 46 },
+    { row: 7,  seat: 6,  name: '郁雯', scores: [83, 69, 51, 76, 67], sum: 346, avg: 69.2, avgInt: 69, rank: 10, grade: '乙', max: 83, min: 51, diff: 32 },
+    { row: 8,  seat: 7,  name: '家宏', scores: [90, 70, 45, 85, 65], sum: 355, avg: 71.0, avgInt: 71, rank: 8,  grade: '乙', max: 90, min: 45, diff: 45 },
+    { row: 9,  seat: 8,  name: '佩蓉', scores: [94, 81, 65, 80, 79], sum: 399, avg: 79.8, avgInt: 80, rank: 1,  grade: '甲', max: 94, min: 65, diff: 29 },
+    { row: 10, seat: 9,  name: '承恩', scores: [86, 79, 63, 88, 80], sum: 396, avg: 79.2, avgInt: 79, rank: 2,  grade: '乙', max: 88, min: 63, diff: 25 },
+    { row: 11, seat: 10, name: '冠宇', scores: [78, 65, 49, 93, 82], sum: 367, avg: 73.4, avgInt: 73, rank: 5,  grade: '乙', max: 93, min: 49, diff: 44 }
+  ],
+  subjectAverages: {
+    chinese: 77.3,
+    english: 74.5,
+    math:    57.9,
+    social:  87.9,
+    science: 73.9,
+    sumAvg:  371.5,
+    allAvg:  74.3
+  }
+};
+
 const SHEETS_STAGES = [
   // ==========================================================================
   // 第 1 關：技巧 1（上）座標大師・認識 A1:J17 儲存格
@@ -1369,7 +1397,569 @@ const SHEETS_STAGES = [
         config: { accepted: ['365.4'], placeholder: '例如 365.4' },
         answer: '365.4',
         hint: '可以打開右上角「📊 成績單驗收對照板」，查看第 17 列 H17 的總分平均！',
-        explanation: '全班 15 人總分合計 5481 分，5481 ÷ 15 = 365.4 分（同時 73.08 × 5 = 365.4），恭喜你完成全部 15 關 Google 試算表與圖表挑戰！'
+        explanation: '全班 15 人總分合計 5481 分，5481 ÷ 15 = 365.4 分（同時 73.08 × 5 = 365.4），恭喜你完成基礎 15 關 Google 試算表與圖表挑戰！'
+      }
+    ]
+  },
+
+  // ==========================================================================
+  // 第 16 關：跨分頁 1（1_等第轉換）・條件邏輯 IFS 與跨工作表參照
+  // ==========================================================================
+  {
+    stageId: 'S16',
+    stageNum: 16,
+    skillRef: '進階分頁 1：1_等第轉換 (IFS)',
+    title: '分頁 1・IFS 等第轉換術',
+    icon: 'fa-award',
+    subtitle: '跨工作表參照 \'學生成績表\'! 使用 IFS 自動將平均分數轉換為優甲乙丙丁等第',
+    questions: [
+      {
+        id: 'S16-Q1',
+        type: 'fill_blank',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '我們在《長億高中國中部一年甲班學生成績表》下方新增分頁「1_等第轉換」，要跨分頁抓取主工作表「學生成績表」的 I2 平均分數。',
+        prompt: '在 Google 試算表中，跨工作表參照「工作表名稱」與「儲存格座標」中間必須加上哪一個半形標點符號？（例如 \'學生成績表\'[？]I2）：[BLANK]',
+        config: { accepted: ['!', '！'], placeholder: '輸入單一符號' },
+        answer: '!',
+        hint: '長得像驚訝的「驚嘆號」，緊接在工作表名稱後面！',
+        explanation: '跨工作表參照語法為 \'工作表名稱\'!儲存格（例如 \'學生成績表\'!I2），驚嘆號「!」負責分隔分頁名稱與座標。'
+      },
+      {
+        id: 'S16-Q2',
+        type: 'sheet_formula',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '在「1_等第轉換」分頁的 C2，依平均分數（\'學生成績表\'!I2）轉換：90↑為"優"、80↑為"甲"、70↑為"乙"、60↑為"丙"、其餘(TRUE)為"丁"。',
+        prompt: '請在下方公式列（fx）完成 C2 的 IFS 等第轉換公式（可使用下方一鍵片段鈕輔助輸入）：',
+        config: {
+          sheetDataset: 'ten',
+          targetCell: 'I2',
+          displayCellLabel: '1_等第轉換!C2',
+          snippetChips: [
+            "=IFS('學生成績表'!I2>=90,\"優\",",
+            "'學生成績表'!I2>=80,\"甲\",",
+            "'學生成績表'!I2>=70,\"乙\",",
+            "'學生成績表'!I2>=60,\"丙\",",
+            "TRUE,\"丁\")"
+          ],
+          accepted: [
+            "=IFS('學生成績表'!I2>=90,\"優\",'學生成績表'!I2>=80,\"甲\",'學生成績表'!I2>=70,\"乙\",'學生成績表'!I2>=60,\"丙\",TRUE,\"丁\")",
+            "=IFS(學生成績表!I2>=90,\"優\",學生成績表!I2>=80,\"甲\",學生成績表!I2>=70,\"乙\",學生成績表!I2>=60,\"丙\",TRUE,\"丁\")"
+          ],
+          displayAnswer: '=IFS(\'學生成績表\'!I2>=90, "優", \'學生成績表\'!I2>=80, "甲", \'學生成績表\'!I2>=70, "乙", \'學生成績表\'!I2>=60, "丙", TRUE, "丁")',
+          expectedValue: '乙',
+          showSums: true,
+          showAvgs: true,
+          previewRows: 12
+        },
+        answer: '=IFS(\'學生成績表\'!I2>=90, "優", \'學生成績表\'!I2>=80, "甲", \'學生成績表\'!I2>=70, "乙", \'學生成績表\'!I2>=60, "丙", TRUE, "丁")',
+        hint: '依序點擊公式列下方 5 顆片段按鈕就能組合完整 IFS 公式，別忘了最後用 TRUE 接住 60 分以下的「丁」！',
+        explanation: 'IFS 會「由左到右」依序檢查條件，只要第一個符合就立刻回傳結果；最後補上 TRUE, "丁" 可當作預設防呆條件，避免出現 #N/A 錯誤。'
+      },
+      {
+        id: 'S16-Q3',
+        type: 'drag_match',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '在「1_等第轉換」分頁的 IFS 條件中，不同的平均分數區間會對應到不同的等第文字。',
+        prompt: '請將分數條件拖曳配對到正確的等第結果：',
+        config: {
+          pairs: [
+            { item: '平均 >= 90 分', slot: '等第「優」' },
+            { item: '平均 80 ～ 89 分（如 8 號佩蓉）', slot: '等第「甲」（條件格式標綠底）' },
+            { item: '平均 70 ～ 79 分（如 1 號哲宇）', slot: '等第「乙」' },
+            { item: '未滿 60 分（最後 TRUE 條件）', slot: '等第「丁」' }
+          ]
+        },
+        answer: '>=90 優 / 80~89 甲 / 70~79 乙 / <60 丁',
+        hint: '對照教務處五等第標準：優(90↑)、甲(80~89)、乙(70~79)、丙(60~69)、丁(60↓)。',
+        explanation: '把分數轉換成等第能保護隱私並直覺呈現學習等級，搭配條件式格式將「甲」設為綠底更能一眼看出班級模範！'
+      },
+      {
+        id: 'S16-Q4',
+        type: 'fill_blank',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '依據《一年甲班學生成績表》1～10 號驗收答案（平均取整數）：全班 10 人中只有 1 位同學拿到「甲」等第（平均 80 分）。',
+        prompt: '請問全班 1～10 號中，唯一獲得「甲」等第（8 號）的是哪一位同學？（填兩字姓名）：[BLANK]',
+        config: { accepted: ['佩蓉'], placeholder: '輸入兩字姓名' },
+        answer: '佩蓉',
+        hint: '點右上角「參考成績單 → 一年甲班主表」查看 8 號同學的名字！',
+        explanation: '8 號佩蓉五科總分 399 分（平均四捨五入 80 分），是全班唯一達到「甲」等第的同學！'
+      },
+      {
+        id: 'S16-Q5',
+        type: 'order',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '小華在寫 IFS 公式時不小心把「>=60 丙」寫在「>=90 優」前面，結果 95 分竟然也變成「丙」！',
+        prompt: '請將完成「1_等第轉換」分頁的正確操作流程依序排列：',
+        config: {
+          steps: [
+            '在主工作表下方點「+」新增分頁並命名為「1_等第轉換」',
+            '在 C2 輸入跨表 IFS 公式，條件由高分（>=90）一路寫到低分（TRUE, "丁"）',
+            '拖曳 C2 右下角填滿控點向下複製公式至 C11（避開第 12 列平均列）',
+            '框選 C2:C11 設定條件式格式「文字完全相符：甲」並套用綠色底色'
+          ]
+        },
+        answer: '新增分頁 ➔ 由高到低寫IFS ➔ 下拉至C11 ➔ 設「甲」綠底條件格式',
+        hint: 'IFS 條件一定要「由大到小」排，否則 95 分會先符合 >=60 而提早結束判斷！',
+        explanation: 'IFS 是「先中先贏」的順序判斷機制，門檻必須嚴格由高往低排（90 → 80 → 70 → 60 → TRUE），才不會被低門檻攔截。'
+      }
+    ]
+  },
+
+  // ==========================================================================
+  // 第 17 關：跨分頁 2（2_不及格與及格率）・COUNTIF 與混合鎖定
+  // ==========================================================================
+  {
+    stageId: 'S17',
+    stageNum: 17,
+    skillRef: '進階分頁 2：2_不及格與及格率 (COUNTIF)',
+    title: '分頁 2・COUNTIF 及格率戰報',
+    icon: 'fa-percent',
+    subtitle: '運用 COUNTIF 跨表統計五科不及格人數與及格率，精準鎖定補救教學科目',
+    questions: [
+      {
+        id: 'S17-Q1',
+        type: 'sheet_formula',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '在「2_不及格與及格率」分頁中（B1:F1 為國英數社自），請於 B2 統計「國文科（\'學生成績表\'!C$2:C$11）」共有幾人不及格（小於 60），且要方便向右拖曳到其他四科！',
+        prompt: '請在公式列（fx）輸入 B2 的 COUNTIF 不及格人數公式（注意列號 2 與 11 鎖定，條件 "<60" 需加雙引號）：',
+        config: {
+          sheetDataset: 'ten',
+          targetCell: 'C12',
+          displayCellLabel: '2_不及格與及格率!B2',
+          snippetChips: [
+            "=COUNTIF(",
+            "'學生成績表'!C$2:C$11",
+            ", \"<60\")"
+          ],
+          accepted: [
+            "=COUNTIF('學生成績表'!C$2:C$11,\"<60\")",
+            "=COUNTIF(學生成績表!C$2:C$11,\"<60\")",
+            "=COUNTIF('學生成績表'!C2:C11,\"<60\")",
+            "=COUNTIF(學生成績表!C2:C11,\"<60\")"
+          ],
+          displayAnswer: '=COUNTIF(\'學生成績表\'!C$2:C$11, "<60")',
+          expectedValue: '1 人',
+          showSums: true,
+          showAvgs: true,
+          previewRows: 12
+        },
+        answer: '=COUNTIF(\'學生成績表\'!C$2:C$11, "<60")',
+        hint: 'COUNTIF 語法為 =COUNTIF(範圍, "<60")，記得比較條件 "<60" 一定要用英文雙引號包起來！',
+        explanation: '在 COUNTIF 中，只要條件包含大於/小於符號（如 "<60"、">=60"），都必須加上雙引號；使用 C$2:C$11 鎖列不鎖欄，向右拖曳時就會自動變 D$2:D$11、E$2:E$11！'
+      },
+      {
+        id: 'S17-Q2',
+        type: 'sheet_formula',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '算出不及格人數後，要在「2_不及格與及格率」的 B3 計算全班 10 人的「國文及格率（>=60 分人數除以 10）」！',
+        prompt: '請輸入 B3 計算國文及格率的 COUNTIF 公式（向右拖曳即可算五科及格率）：',
+        config: {
+          sheetDataset: 'ten',
+          targetCell: 'C12',
+          displayCellLabel: '2_不及格與及格率!B3',
+          snippetChips: [
+            "=COUNTIF(",
+            "'學生成績表'!C$2:C$11",
+            ", \">=60\")/10"
+          ],
+          accepted: [
+            "=COUNTIF('學生成績表'!C$2:C$11,\">=60\")/10",
+            "=COUNTIF(學生成績表!C$2:C$11,\">=60\")/10",
+            "=COUNTIF('學生成績表'!C2:C11,\">=60\")/10",
+            "=COUNTIF(學生成績表!C2:C11,\">=60\")/10"
+          ],
+          displayAnswer: '=COUNTIF(\'學生成績表\'!C$2:C$11, ">=60") / 10',
+          expectedValue: '90%',
+          showSums: true,
+          showAvgs: true,
+          previewRows: 12
+        },
+        answer: '=COUNTIF(\'學生成績表\'!C$2:C$11, ">=60") / 10',
+        hint: '及格包含 60 分本身，所以條件是 ">=60"，再除以全班人數 10，最後套用「% 百分比格式」！',
+        explanation: '國文 10 人中有 9 人 >=60 分，9 / 10 = 0.9，點擊工具列「%」格式化為百分比即顯示 90%。'
+      },
+      {
+        id: 'S17-Q3',
+        type: 'fill_blank',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '對照《一年甲班學生成績表》（1～10 號，數學平均僅 57.9 分），有 4 位同學數學不及格（俊豪 50、郁雯 51、家宏 45、冠宇 49）。',
+        prompt: '請問一年甲班「數學科」的及格率是多少百分比？（例如 80%）：[BLANK]',
+        config: { accepted: ['60%', '60'], placeholder: '例如 60%' },
+        answer: '60%',
+        hint: '全班 10 人有 4 人不及格，代表有 6 人及格（6 ÷ 10 = ？%）。',
+        explanation: '數學 10 人中 6 人及格、4 人不及格，及格率僅 60%，遠低於國文 90% 與英/社/自 100%，是最急需課後補救的科目！'
+      },
+      {
+        id: 'S17-Q4',
+        type: 'drag_match',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '核對「2_不及格與及格率」分頁的五科關鍵驗收數據，確認向右拖曳後的結果完全正確！',
+        prompt: '請將科目與一年甲班（1～10 號）正確的不及格人數／及格率配對：',
+        config: {
+          pairs: [
+            { item: '國文科（平均 77.3）', slot: '不及格 1 人（志偉 59）／ 及格率 90%' },
+            { item: '數學科（平均 57.9）', slot: '不及格 4 人（俊豪/郁雯/家宏/冠宇）／ 及格率 60%' },
+            { item: '英文、社會、自然', slot: '不及格 0 人 ／ 及格率 100%' }
+          ]
+        },
+        answer: '國文=1人(90%) / 數學=4人(60%) / 英社自=0人(100%)',
+        hint: '全班 10 人裡，只有國文 1 人、數學 4 人低於 60 分，其餘三科全數過關！',
+        explanation: '透過 COUNTIF 統計表，老師一眼就能量化每科的及格率，精準掌握補救教學資源分配。'
+      },
+      {
+        id: 'S17-Q5',
+        type: 'sheet_click',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '在「學生成績表」(A1:J12) 中，第 12 列是平均列，做 COUNTIF 統計時絕對不能框到第 12 列（否則數學平均 57.9 會被誤算成第 5 個不及格學生！）。',
+        prompt: '請在下方「學生成績表」中，點擊「國文科唯一不及格（59 分，4 號志偉）」所在的儲存格！',
+        config: { sheetDataset: 'ten', mode: 'cell', targetCell: 'C5', showSums: true, showAvgs: true, showCondFormat: true, previewRows: 12 },
+        answer: 'C5',
+        hint: '國文在 C 欄，4 號志偉在第 5 列（4+1=5），數值為紅底 59！',
+        explanation: 'C5 是 4 號志偉的國文分數 59 分，是國文科唯一小於 60 分的儲存格；若 COUNTIF 誤框到第 12 列，數學平均 57.9 也會被重複算入導致數據失真！'
+      }
+    ]
+  },
+
+  // ==========================================================================
+  // 第 18 關：跨分頁 3（3_英文送分2分）・批次加分與 MIN 上限防呆
+  // ==========================================================================
+  {
+    stageId: 'S18',
+    stageNum: 18,
+    skillRef: '進階分頁 3：3_英文送分2分 (MIN防呆)',
+    title: '分頁 3・英文送分與上限防呆',
+    icon: 'fa-shield-halved',
+    subtitle: '使用 =MIN(100, \'學生成績表\'!D2+2) 實作批次送分且嚴守滿分 100 上限',
+    questions: [
+      {
+        id: 'S18-Q1',
+        type: 'sheet_formula',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '英文段考第 12 題送分！英文老師宣布全班英文（主表 D 欄）統一加 2 分，但滿分上限為 100 分，絕不能加到 102 分！',
+        prompt: '請在公式列（fx）寫出「3_英文送分2分」分頁 C2 的新英文成績公式（含 MIN 上限 100 防呆）：',
+        config: {
+          sheetDataset: 'ten',
+          targetCell: 'D2',
+          displayCellLabel: '3_英文送分2分!C2',
+          snippetChips: [
+            "=MIN(100, ",
+            "'學生成績表'!D2+2",
+            ")"
+          ],
+          accepted: [
+            "=MIN(100,'學生成績表'!D2+2)",
+            "=MIN(100,學生成績表!D2+2)",
+            "=MIN('學生成績表'!D2+2,100)",
+            "=MIN(學生成績表!D2+2,100)"
+          ],
+          displayAnswer: '=MIN(100, \'學生成績表\'!D2 + 2)',
+          expectedValue: '82',
+          showSums: true,
+          showAvgs: true,
+          previewRows: 12
+        },
+        answer: '=MIN(100, \'學生成績表\'!D2 + 2)',
+        hint: '用 MIN(100, 原分數+2) 取較小值：如果原分數是 99，99+2=101 會被自動壓回 100！',
+        explanation: 'MIN(100, \'學生成績表\'!D2+2) 是超實用的「封頂防呆技巧」：1 號哲宇原本 80 分變成 82 分，即使遇到 99 分同學也不會爆表成 101 分！'
+      },
+      {
+        id: 'S18-Q2',
+        type: 'fill_blank',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '假設隔壁班的小明原本英文考了 99 分，套用同樣的送分上限防呆公式 =MIN(100, D2+2)。',
+        prompt: '請問套用公式後，小明的新英文成績會顯示幾分？（填整數）：[BLANK]',
+        config: { accepted: ['100'], placeholder: '輸入分數' },
+        answer: '100',
+        hint: 'MIN 會從 100 與 99+2 (=101) 之中選出較小的那一個數字！',
+        explanation: 'MIN(100, 101) 回傳較小值 100，完美守住段考滿分 100 分的防呆上限。'
+      },
+      {
+        id: 'S18-Q3',
+        type: 'fill_blank',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '一年甲班（1～10 號）原本英文平均為 74.5 分（哲宇 80、亭安 75、雅婷 84…無人超過 98 分），現在全班 10 人統一送分 +2 分！',
+        prompt: '請問在 C12 輸入 =AVERAGE(C2:C11) 後，新的英文全班平均分數是多少？（填一位小數）：[BLANK]',
+        config: { accepted: ['76.5'], placeholder: '例如 76.5' },
+        answer: '76.5',
+        hint: '原本平均 74.5 分，全班每個人都精準 +2 分且無人撞到 100 分天花板！',
+        explanation: '全班 10 位同學都未達 99 分，每人加 2 分後，新英文平均由 74.5 分同步提升 2 分變成 76.5 分！'
+      },
+      {
+        id: 'S18-Q4',
+        type: 'drag_match',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '檢核「3_英文送分2分」分頁中幾位關鍵同學加分後的新英文成績：',
+        prompt: '請將同學與送分 +2 分後的「新英文成績」配對：',
+        config: {
+          pairs: [
+            { item: '1 號 哲宇（原 80 分）', slot: '新成績 82 分' },
+            { item: '3 號 雅婷（原 84 分，英文最高）', slot: '新成績 86 分' },
+            { item: '8 號 佩蓉（原 81 分）', slot: '新成績 83 分' },
+            { item: '10 號 冠宇（原 65 分）', slot: '新成績 67 分' }
+          ]
+        },
+        answer: '哲宇82 / 雅婷86 / 佩蓉83 / 冠宇67',
+        hint: '把每位同學原本的英文分數各自加上 2 分即可核對！',
+        explanation: '批次調分切忌直接覆蓋原始分數，開新分頁用跨表公式參照主表，才能完整保留原始紀錄方便稽核。'
+      },
+      {
+        id: 'S18-Q5',
+        type: 'order',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '教務處需要一份「英文送分調分紀錄表」，不能破壞主工作表的原始成績。',
+        prompt: '請將建立「3_英文送分2分」分頁的標準實作順序排列：',
+        config: {
+          steps: [
+            '新增分頁「3_英文送分2分」並帶入 1～10 號座號與姓名',
+            '在 C2 輸入防呆公式 =MIN(100, \'學生成績表\'!D2+2)',
+            '將 C2 向下填滿至 C11，批次算出全班 10 位同學的新英文成績',
+            '在 C12 輸入 =AVERAGE(C2:C11)，驗收新英文平均為 76.5 分'
+          ]
+        },
+        answer: '建新分頁 ➔ C2寫MIN上限公式 ➔ 下拉至C11 ➔ C12算新平均76.5',
+        hint: '先寫 C2 公式 → 向下複製到 C11 → 最後在 C12 驗收新平均！',
+        explanation: '這套「開新分頁＋跨表參照＋MIN 上限防呆＋平均驗收」是實務上最安全專業的批次調分 SOP。'
+      }
+    ]
+  },
+
+  // ==========================================================================
+  // 第 19 關：跨分頁 4（4_個人成績查詢器）・下拉式選單 ＋ XLOOKUP
+  // ==========================================================================
+  {
+    stageId: 'S19',
+    stageNum: 19,
+    skillRef: '進階分頁 4：4_個人成績查詢器 (XLOOKUP)',
+    title: '分頁 4・XLOOKUP 成績查詢機',
+    icon: 'fa-magnifying-glass-chart',
+    subtitle: '結合「下拉式選單」與 XLOOKUP，切換座號一秒查出姓名、數學與總分',
+    questions: [
+      {
+        id: 'S19-Q1',
+        type: 'order',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '在「4_個人成績查詢器」分頁，第一步要在 B2 製作「1～10 號座號下拉式選單」，讓老師點一下就能選座號不打錯字！',
+        prompt: '請將「在 B2 建立跨分頁來源下拉式選單」的步驟依序排列：',
+        config: {
+          steps: [
+            '點選「4_個人成績查詢器」分頁中的查詢格 B2',
+            '在 B2 按滑鼠右鍵，點選「下拉式選單」（或資料 → 資料驗證）',
+            '將條件改為「下拉式選單 (來自某個範圍)」',
+            '將來源範圍設為 =\'學生成績表\'!A2:A11 並按完成'
+          ]
+        },
+        answer: '選B2 ➔ 右鍵下拉式選單 ➔ 來自某個範圍 ➔ 來源=\'學生成績表\'!A2:A11',
+        hint: '來源範圍只選 1～10 號座號（A2:A11），不要把 A1 標題「座號」放進去！',
+        explanation: '用「來自某個範圍 =\'學生成績表\'!A2:A11」做下拉選單，未來主表就算新增 11 號同學也能自動連動更新選項。'
+      },
+      {
+        id: 'S19-Q2',
+        type: 'sheet_formula',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: 'B2 的座號下拉選單做好了！現在要在 C2 用 XLOOKUP 根據 B2 選到的座號，去 \'學生成績表\'!$A$2:$A$11 比對並帶出對應姓名（\'學生成績表\'!$B$2:$B$11），找不到時顯示 "請選座號"。',
+        prompt: '請在公式列（fx）完成 C2 抓姓名的 XLOOKUP 公式：',
+        config: {
+          sheetDataset: 'ten',
+          targetCell: 'B9',
+          displayCellLabel: '4_個人成績查詢器!C2',
+          snippetChips: [
+            "=XLOOKUP(B2,",
+            "'學生成績表'!$A$2:$A$11,",
+            "'學生成績表'!$B$2:$B$11,",
+            "\"請選座號\")"
+          ],
+          accepted: [
+            "=XLOOKUP(B2,'學生成績表'!$A$2:$A$11,'學生成績表'!$B$2:$B$11,\"請選座號\")",
+            "=XLOOKUP(B2,學生成績表!$A$2:$A$11,學生成績表!$B$2:$B$11,\"請選座號\")",
+            "=XLOOKUP(B2,'學生成績表'!$A$2:$A$11,'學生成績表'!$B$2:$B$11)",
+            "=XLOOKUP(B2,'學生成績表'!A2:A11,'學生成績表'!B2:B11,\"請選座號\")"
+          ],
+          displayAnswer: '=XLOOKUP(B2, \'學生成績表\'!$A$2:$A$11, \'學生成績表\'!$B$2:$B$11, "請選座號")',
+          expectedValue: '佩蓉',
+          showSums: true,
+          showAvgs: true,
+          previewRows: 12
+        },
+        answer: '=XLOOKUP(B2, \'學生成績表\'!$A$2:$A$11, \'學生成績表\'!$B$2:$B$11, "請選座號")',
+        hint: 'XLOOKUP 四個參數順序：1) 找誰(B2) → 2) 去哪找(座號欄 A2:A11) → 3) 回傳哪欄(姓名欄 B2:B11) → 4) 找不到顯示("請選座號")！',
+        explanation: 'XLOOKUP 比傳統 VLOOKUP 更直覺強大，只要指定「搜尋值、搜尋欄、回傳欄、找不到提示」，就能打造個人成績即時查詢系統！'
+      },
+      {
+        id: 'S19-Q3',
+        type: 'drag_match',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '拆解公式 =XLOOKUP(B2, \'學生成績表\'!$A$2:$A$11, \'學生成績表\'!$H$2:$H$11, "請選座號") 的四個參數各自代表什麼意思？',
+        prompt: '請將 XLOOKUP 的四個參數拖曳配對到正確角色：',
+        config: {
+          pairs: [
+            { item: 'B2', slot: '搜尋鍵（目前下拉選單選中的座號）' },
+            { item: '\'學生成績表\'!$A$2:$A$11', slot: '查詢範圍（去主表座號欄比對）' },
+            { item: '\'學生成績表\'!$H$2:$H$11', slot: '結果範圍（抓出該生的個人總分）' },
+            { item: '"請選座號"', slot: '找不到資料或空白時顯示的友善提示文字' }
+          ]
+        },
+        answer: 'B2=搜尋鍵 / A2:A11=查詢座號 / H2:H11=回傳總分 / "請選座號"=防呆提示',
+        hint: '第 1 個是要查的值，第 2 個是比對欄位，第 3 個是要抓出來的欄位，第 4 個是找不到時的替代字！',
+        explanation: '懂了這 4 個參數結構，想抓「數學」就把第 3 個參數換成 $E$2:$E$11、想抓「總分」就換成 $H$2:$H$11，舉一反三超簡單！'
+      },
+      {
+        id: 'S19-Q4',
+        type: 'fill_blank',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '測試「4_個人成績查詢器」驗收點：當老師把 B2 下拉選單切換成座號「8」時，C2 顯示「佩蓉」、D2 顯示數學「65」。',
+        prompt: '請問此時 E2（總分欄位）會自動查詢顯示出多少分？（填整數）：[BLANK]',
+        config: { accepted: ['399'], placeholder: '輸入總分' },
+        answer: '399',
+        hint: '8 號佩蓉是全班最高分，打開參考成績單查看她的總分！',
+        explanation: '當 B2=8 時，查詢器會自動同步顯示：姓名「佩蓉」、數學「65」、總分「399」（全班第一名）。'
+      },
+      {
+        id: 'S19-Q5',
+        type: 'fill_blank',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '再測第二個驗收點：老師把 B2 下拉選單切換成座號「7」，E2 顯示總分 355，D2 顯示數學 45 分。',
+        prompt: '請問座號「7」號被 XLOOKUP 查詢出來的同學姓名是誰？（填兩字姓名）：[BLANK]',
+        config: { accepted: ['家宏'], placeholder: '輸入兩字姓名' },
+        answer: '家宏',
+        hint: '點右上角「參考成績單 → 一年甲班主表」查看 7 號同學的名字！',
+        explanation: 'B2 切換為 7 時，XLOOKUP 精準帶出：姓名「家宏」、數學「45」、總分「355」，兩個測試點皆吻合即完成查詢器驗收！'
+      }
+    ]
+  },
+
+  // ==========================================================================
+  // 第 20 關：跨分頁 5（5_進步獎與偏科王偵測）・MAX、MIN 與全距
+  // ==========================================================================
+  {
+    stageId: 'S20',
+    stageNum: 20,
+    skillRef: '進階分頁 5：5_進步獎與偏科王偵測 (MAX/MIN)',
+    title: '分頁 5・MAX/MIN 偏科王偵測',
+    icon: 'fa-bolt',
+    subtitle: '運用 MAX、MIN 與全距 (=C2-D2) 計算五科落差，精準找出全班偏科王！',
+    questions: [
+      {
+        id: 'S20-Q1',
+        type: 'sheet_formula',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '在「5_進步獎與偏科王偵測」分頁，老師要先找出 1 號哲宇五科（\'學生成績表\'!C2:G2）當中考得「最高分」的那一科成績。',
+        prompt: '請在公式列（fx）輸入 C2 抓取 1 號哲宇五科最高分的 MAX 跨表公式：',
+        config: {
+          sheetDataset: 'ten',
+          targetCell: 'F2',
+          displayCellLabel: '5_偏科王偵測!C2',
+          snippetChips: [
+            "=MAX(",
+            "'學生成績表'!C2:G2",
+            ")"
+          ],
+          accepted: [
+            "=MAX('學生成績表'!C2:G2)",
+            "=MAX(學生成績表!C2:G2)"
+          ],
+          displayAnswer: '=MAX(\'學生成績表\'!C2:G2)',
+          expectedValue: '90',
+          showSums: true,
+          showAvgs: true,
+          previewRows: 12
+        },
+        answer: '=MAX(\'學生成績表\'!C2:G2)',
+        hint: '最大值函數是 MAX，範圍是主表 1 號哲宇的五科成績 C2:G2！',
+        explanation: '1 號哲宇五科分數為 65, 80, 60, 90, 70，=MAX(\'學生成績表\'!C2:G2) 會立刻抓出最高分 90 分（社會科）。'
+      },
+      {
+        id: 'S20-Q2',
+        type: 'sheet_formula',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '抓出最高分（C2）後，接著要在 D2 抓出 1 號哲宇五科當中的「最低分」，再相減就能算出強弱科落差（全距）！',
+        prompt: '請在公式列（fx）輸入 D2 抓取 1 號哲宇五科最低分的 MIN 跨表公式：',
+        config: {
+          sheetDataset: 'ten',
+          targetCell: 'E2',
+          displayCellLabel: '5_偏科王偵測!D2',
+          snippetChips: [
+            "=MIN(",
+            "'學生成績表'!C2:G2",
+            ")"
+          ],
+          accepted: [
+            "=MIN('學生成績表'!C2:G2)",
+            "=MIN(學生成績表!C2:G2)"
+          ],
+          displayAnswer: '=MIN(\'學生成績表\'!C2:G2)',
+          expectedValue: '60',
+          showSums: true,
+          showAvgs: true,
+          previewRows: 12
+        },
+        answer: '=MIN(\'學生成績表\'!C2:G2)',
+        hint: '最小值函數是 MIN，範圍同樣是 \'學生成績表\'!C2:G2！',
+        explanation: '哲宇最低分是數學 60 分，算出 C2=90 與 D2=60 後，在 E2 寫 =C2-D2 即可得出他的強弱科落差為 30 分！'
+      },
+      {
+        id: 'S20-Q3',
+        type: 'fill_blank',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '算出全班 10 人的強弱科落差（全距 = 最高分 - 最低分）後，5 號俊豪社會高達 96 分、數學卻只有 50 分！',
+        prompt: '請問全班偏科王「5 號俊豪」的最高分與最低分落差高達幾分？（填整數）：[BLANK]',
+        config: { accepted: ['46'], placeholder: '輸入分數差' },
+        answer: '46',
+        hint: '算算看最高 96 減去最低 50 等於多少分！',
+        explanation: '96 - 50 = 46 分！5 號俊豪奪下一年甲班「偏科王」，緊追在後的是 7 號家宏（國文 90、數學 45，落差 45 分）。'
+      },
+      {
+        id: 'S20-Q4',
+        type: 'drag_match',
+        difficulty: 'easy',
+        timeLimit: 40,
+        scenario: '透過 MAX、MIN 與全距分析，能把學生的「學習體質」分成高偏科型與均衡型，幫助老師因材施教！',
+        prompt: '請將一年甲班同學配對到對應的「強弱科落差分析結果」：',
+        config: {
+          pairs: [
+            { item: '5 號 俊豪（社會 96 / 數學 50）', slot: '全班偏科王！強弱落差高達 46 分' },
+            { item: '7 號 家宏（國文 90 / 數學 45）', slot: '偏科第二名！強弱落差高達 45 分' },
+            { item: '10 號 冠宇（社會 93 / 數學 49）', slot: '偏科第三名！強弱落差 44 分' },
+            { item: '2 號 亭安（社會 95 / 國數 70）', slot: '五科均衡模範生！落差僅 25 分' }
+          ]
+        },
+        answer: '俊豪46分 / 家宏45分 / 冠宇44分 / 亭安25分',
+        hint: '最高分減最低分越大代表偏科越嚴重，越小代表各科越均衡！',
+        explanation: '這就是「統計全距 (Range = MAX - MIN)」在真實教學上的威力：平均 70 分的人可能是五科都 70，也可能是 96 與 50 的極端偏科！'
+      },
+      {
+        id: 'S20-Q5',
+        type: 'sheet_click',
+        difficulty: 'hard',
+        timeLimit: 60,
+        scenario: '【全 20 關終極大魔王】為了確認 5 號俊豪偏科最嚴重的原因，請直接在「一年甲班學生成績表」中點出他考得最高分的那一科（社會 96 分）！',
+        prompt: '請在下方「學生成績表」中，直接點擊「5 號俊豪的社會成績（96 分）」所在的儲存格！',
+        config: { sheetDataset: 'ten', mode: 'cell', targetCell: 'F6', showSums: true, showAvgs: true, showCondFormat: true, previewRows: 12 },
+        answer: 'F6',
+        hint: '社會在 F 欄，5 號俊豪在第 6 列（5+1=6），數值為全班單科最高 96 分！',
+        explanation: 'F6 正是 5 號俊豪的社會科 96 分（全班單科最高分！），恭喜你完成全套 20 關・100 題 Google 試算表與跨分頁進階實戰挑戰！'
       }
     ]
   }
