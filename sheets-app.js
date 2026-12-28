@@ -371,9 +371,9 @@ async function pullSingleStudentFromCloud(student) {
   return false;
 }
 
-// 拉取全校雲端資料庫（教師後台同步）
+// 拉取全校雲端資料庫（教師後台同步，並自動將本機漏傳成績補傳雲端）
 async function pullAllFromCloud() {
-  if (!appState.cfWorkerUrl) { updateCloudBadge(false); return { ok: false, count: 0 }; }
+  if (!appState.cfWorkerUrl) { updateCloudBadge(false); return { ok: false, count: 0, testedCount: 0 }; }
   try {
     const res = await fetch(appState.cfWorkerUrl, {
       method: 'POST',
@@ -381,28 +381,38 @@ async function pullAllFromCloud() {
       body: JSON.stringify({ action: 'get_all_data' }),
       cache: 'no-store'
     });
-    if (!res.ok) { updateCloudBadge(false); return { ok: false, count: 0 }; }
+    if (!res.ok) { updateCloudBadge(false); return { ok: false, count: 0, testedCount: 0 }; }
     const data = await res.json();
     if (data && data.studentScores) {
+      // 先救援補傳本機有而雲端漏傳的 S01~S20 成績
+      for (const localRec of Object.values(appState.records)) {
+        if (!localRec || !localRec.studentId || localRec.isGuest) continue;
+        await recoverUnsyncedStageScores(localRec, data.studentScores[localRec.studentId]);
+      }
+
+      // 合併雲端所有具 S01~S20 紀錄的學生
+      let testedCount = 0;
       Object.values(data.studentScores).forEach(stu => {
-        // 僅合併已有 S01~S20 紀錄或已存在於本機的學生
         const hasSheetStage = SHEETS_STAGES.some(s =>
           (stu.unitScores && stu.unitScores[s.stageId] !== undefined) ||
           (stu.unitAttempts && stu.unitAttempts[s.stageId] > 0)
         );
-        if (hasSheetStage || appState.records[stu.studentId]) {
+        if (hasSheetStage) {
+          testedCount++;
+          mergeCloudStudentIntoLocal(stu);
+        } else if (appState.records[stu.studentId]) {
           mergeCloudStudentIntoLocal(stu);
         }
       });
       saveRecords();
       updateCloudBadge(true);
-      return { ok: true, count: Object.keys(appState.records).length };
+      return { ok: true, count: Object.keys(appState.records).length, testedCount };
     }
   } catch (err) {
     console.warn('拉取全校雲端資料庫失敗:', err);
     updateCloudBadge(false);
   }
-  return { ok: false, count: 0 };
+  return { ok: false, count: 0, testedCount: 0 };
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -1977,6 +1987,15 @@ window.copyOverallReceipt = function() {
     .catch(() => prompt('請手動複製以下憑證：', text));
 };
 
+window.exitAdminPortal = function() {
+  if (appState.currentStudent) {
+    showScreen('lobbyScreen');
+    renderLobby();
+  } else {
+    showScreen('loginScreen');
+  }
+};
+
 window.openAdminPortal = async function() {
   const pwd = prompt('請輸入教師後台管理密碼：');
   if (pwd === null) return;
@@ -1987,11 +2006,23 @@ window.openAdminPortal = async function() {
   }
   stopTimers();
   showScreen('adminScreen');
+
+  // 確保全校 115 級名條已載入，避免表格與匯出空白
+  if (!appState.roster || appState.roster.length === 0) {
+    try {
+      const r = await fetch('students.json');
+      if (r.ok) {
+        appState.roster = await r.json();
+        populateClassSelects();
+      }
+    } catch (e) {}
+  }
+
   renderAdminTable();
   const res = await pullAllFromCloud();
   if (res.ok) {
     renderAdminTable();
-    showToast(`☁️ 已從雲端同步最新成績（共 ${res.count} 位學生有試算表闖關紀錄）`);
+    showToast(`☁️ 雲端同步完成！已載入全校名條，目前 ${res.testedCount} 位學生已有試算表測驗紀錄`);
   }
 };
 
@@ -2008,77 +2039,317 @@ window.pullFromCloudAdmin = async function(btnEl) {
   }
   renderAdminTable();
   if (res.ok) {
-    showToast(`☁️ 雲端同步完成！目前共 ${res.count} 位學生試算表紀錄`);
+    showToast(`☁️ 雲端同步完成！目前共 ${res.testedCount} 位學生已有試算表測驗紀錄`);
   } else {
     alert('❌ 無法連線至雲端資料庫，請檢查網路後重試。');
   }
 };
 
-window.renderAdminTable = function() {
-  const clsFilter = document.getElementById('adminClassFilter').value;
-  const kw = document.getElementById('adminSearchInput').value.trim().toLowerCase();
-  const tbody = document.getElementById('adminTableBody');
-  const list = Object.values(appState.records).filter(r => {
-    if (clsFilter && r.class !== clsFilter) return false;
-    if (kw && !`${r.name} ${r.seat} ${r.studentId}`.toLowerCase().includes(kw)) return false;
-    return true;
+// 整合全校正式名條 (students.json) + 雲端與本機測驗紀錄，並依班級、座號排序
+function getMergedAdminStudentList(applyFilters = true) {
+  const byId = new Map();
+  const classOrder = new Map();
+
+  // 1. 先放入全校 318 位正式名條
+  (appState.roster || []).forEach(st => {
+    const sid = String(st.studentId);
+    if (!classOrder.has(st.class)) classOrder.set(st.class, classOrder.size);
+    const rec = appState.records[sid];
+    byId.set(sid, {
+      class: st.class,
+      seat: Number(st.seat) || 0,
+      name: st.name,
+      studentId: sid,
+      stages: (rec && rec.stages) ? rec.stages : {}
+    });
   });
 
+  // 2. 補入任何非名條但存在於 records 的學生（排除舊訪客）
+  Object.values(appState.records || {}).forEach(rec => {
+    if (!rec || !rec.studentId || rec.isGuest) return;
+    const sid = String(rec.studentId);
+    if (!byId.has(sid)) {
+      if (!classOrder.has(rec.class)) classOrder.set(rec.class, classOrder.size);
+      byId.set(sid, {
+        class: rec.class || '其他',
+        seat: Number(rec.seat) || 0,
+        name: rec.name || '未知',
+        studentId: sid,
+        stages: rec.stages || {}
+      });
+    } else {
+      byId.get(sid).stages = rec.stages || {};
+    }
+  });
+
+  let list = Array.from(byId.values()).map(item => {
+    let attempted = 0, completed = 0, scoreSum = 0;
+    SHEETS_STAGES.forEach(st => {
+      const d = item.stages[st.stageId];
+      if (d && (d.attempts > 0 || d.bestScore !== null)) {
+        attempted++;
+        if (d.bestScore !== null && d.bestScore !== undefined) {
+          completed++;
+          scoreSum += Number(d.bestScore);
+        }
+      }
+    });
+    return {
+      ...item,
+      attemptedCount: attempted,
+      completedCount: completed,
+      testedAvg: completed > 0 ? Math.round(scoreSum / completed) : null,
+      allAvg: Math.round(scoreSum / SHEETS_STAGES.length)
+    };
+  });
+
+  if (applyFilters) {
+    const clsFilter = (document.getElementById('adminClassFilter')?.value || '').trim();
+    const statusFilter = (document.getElementById('adminStatusFilter')?.value || 'all').trim();
+    const kw = (document.getElementById('adminSearchInput')?.value || '').trim().toLowerCase();
+
+    list = list.filter(r => {
+      if (clsFilter && r.class !== clsFilter) return false;
+      if (statusFilter === 'tested' && r.attemptedCount === 0) return false;
+      if (kw && !`${r.class} ${r.name} ${r.seat} ${r.studentId}`.toLowerCase().includes(kw)) return false;
+      return true;
+    });
+  }
+
+  list.sort((a, b) => {
+    const ca = classOrder.has(a.class) ? classOrder.get(a.class) : 999;
+    const cb = classOrder.has(b.class) ? classOrder.get(b.class) : 999;
+    if (ca !== cb) return ca - cb;
+    return (a.seat || 0) - (b.seat || 0);
+  });
+
+  return list;
+}
+
+window.renderAdminTable = function() {
+  const tbody = document.getElementById('adminTableBody');
+  const summaryEl = document.getElementById('adminSummaryBadge');
+  if (!tbody) return;
+
+  const list = getMergedAdminStudentList(true);
+  const testedInView = list.filter(r => r.attemptedCount > 0).length;
+  if (summaryEl) {
+    summaryEl.textContent = `顯示 ${list.length} 位學生｜其中 ${testedInView} 位已有測驗紀錄`;
+  }
+
   if (list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:20px;">尚無符合條件的學生闖關紀錄</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:20px;">尚無符合篩選條件的學生資料</td></tr>`;
     return;
   }
 
+  const totalStages = SHEETS_STAGES.length;
   tbody.innerHTML = list.map(r => {
-    let cleared = 0, sum = 0;
     const cells = SHEETS_STAGES.map(st => {
       const d = r.stages?.[st.stageId];
-      if (d && d.bestScore !== null) {
-        if (d.bestScore >= 60) cleared++;
-        sum += d.bestScore;
-        return `<span title="${st.title}" style="display:inline-block;padding:1px 5px;margin:1px;border-radius:4px;background:rgba(16,185,129,0.16);color:#34d399;font-size:0.72rem;">${st.stageNum}:${d.bestScore}</span>`;
+      if (d && d.bestScore !== null && d.bestScore !== undefined) {
+        const pass = d.bestScore >= 60;
+        const bg = pass ? 'rgba(16,185,129,0.18)' : 'rgba(244,63,94,0.16)';
+        const col = pass ? '#059669' : '#e11d48';
+        return `<span title="第${st.stageNum}關 ${st.title}：${d.bestScore}分" style="display:inline-block;padding:1px 5px;margin:1px;border-radius:4px;background:${bg};color:${col};font-weight:700;font-size:0.72rem;">${st.stageNum}:${d.bestScore}</span>`;
       }
-      return `<span style="display:inline-block;padding:1px 5px;margin:1px;border-radius:4px;background:rgba(148,163,184,0.12);color:#64748b;font-size:0.72rem;">${st.stageNum}:-</span>`;
+      if (d && d.attempts > 0) {
+        return `<span title="第${st.stageNum}關：作答中/未完成" style="display:inline-block;padding:1px 5px;margin:1px;border-radius:4px;background:rgba(251,191,36,0.2);color:#b45309;font-size:0.72rem;">${st.stageNum}:…</span>`;
+      }
+      return `<span style="display:inline-block;padding:1px 5px;margin:1px;border-radius:4px;background:rgba(148,163,184,0.14);color:#64748b;font-size:0.72rem;">${st.stageNum}:-</span>`;
     }).join('');
-    const totalStages = SHEETS_STAGES.length;
+
     return `<tr>
       <td>${escapeHtml(r.class)}</td>
       <td>${r.seat || '-'}</td>
       <td><strong>${escapeHtml(r.name)}</strong></td>
       <td><code>${escapeHtml(r.studentId)}</code></td>
-      <td>${cleared}/${totalStages}</td>
-      <td><strong style="color:var(--emerald-glow);">${Math.round(sum / totalStages)}</strong></td>
-      <td>${cells}</td>
-      <td><button class="secondary-btn" style="padding:4px 8px;font-size:0.74rem;" onclick="resetStudentAttempts('${escapeHtml(r.studentId)}')">🔓 重置機會</button></td>
+      <td><strong>${r.completedCount}</strong> / ${totalStages}</td>
+      <td><strong style="color:var(--cyan-glow);">${r.testedAvg !== null ? r.testedAvg + ' 分' : '--'}</strong></td>
+      <td><strong style="color:var(--emerald-glow);">${r.allAvg} 分</strong></td>
+      <td style="max-width:340px;">${cells}</td>
+      <td style="white-space:nowrap;">
+        <button class="secondary-btn" style="padding:4px 8px;font-size:0.74rem;" onclick="openStudentDetailModal('${escapeHtml(r.studentId)}')">🔍 檢視紀錄</button>
+        <button class="secondary-btn" style="padding:4px 8px;font-size:0.74rem;" onclick="resetStudentAttempts('${escapeHtml(r.studentId)}')">🔓 重置</button>
+      </td>
     </tr>`;
   }).join('');
 };
 
+window.closeStudentDetailModal = function() {
+  const m = document.getElementById('studentDetailModal');
+  if (m) m.classList.add('hidden');
+};
+
+window.openStudentDetailModal = async function(studentId) {
+  const modal = document.getElementById('studentDetailModal');
+  const titleEl = document.getElementById('studentDetailTitle');
+  const bodyEl = document.getElementById('studentDetailBody');
+  if (!modal || !bodyEl) return;
+
+  const rosterMatch = (appState.roster || []).find(r => String(r.studentId) === String(studentId));
+  const baseInfo = rosterMatch || appState.records[studentId] || { class: '未知', seat: 0, name: studentId, studentId };
+
+  titleEl.innerHTML = `<i class="fa-solid fa-clipboard-list"></i> ${escapeHtml(baseInfo.class)} ${baseInfo.seat ? baseInfo.seat + '號 ' : ''}${escapeHtml(baseInfo.name)}（${escapeHtml(studentId)}）測驗詳細紀錄`;
+  modal.classList.remove('hidden');
+
+  const drawBody = (cloudSyncedNote) => {
+    const rec = appState.records[studentId] || { stages: {} };
+    let completed = 0, scoreSum = 0;
+    const rowsHtml = SHEETS_STAGES.map(st => {
+      const d = rec.stages?.[st.stageId];
+      const hasScore = d && d.bestScore !== null && d.bestScore !== undefined;
+      const att = d ? (d.attempts || 0) : 0;
+      if (hasScore) { completed++; scoreSum += Number(d.bestScore); }
+      const lastTime = (d && Array.isArray(d.history) && d.history.length > 0)
+        ? (d.history[d.history.length - 1].time || '--')
+        : (hasScore ? '已同步' : '--');
+      const statusHtml = hasScore
+        ? (d.bestScore >= 60 ? '<span style="color:#059669;font-weight:800;">✅ 已完成</span>' : '<span style="color:#e11d48;font-weight:800;">⚠️ 未達 60</span>')
+        : (att > 0 ? '<span style="color:#d97706;font-weight:800;">⏳ 作答中/中斷</span>' : '<span style="color:#94a3b8;">尚未測驗</span>');
+
+      return `<tr>
+        <td><strong>第 ${st.stageNum} 關</strong></td>
+        <td>${escapeHtml(st.title)}</td>
+        <td>${statusHtml}</td>
+        <td><strong style="color:${hasScore ? 'var(--emerald-glow)' : 'var(--text-muted)'};">${hasScore ? d.bestScore + ' 分' : '--'}</strong></td>
+        <td>${att} 次</td>
+        <td style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(lastTime)}</td>
+        <td>
+          <button class="secondary-btn" style="padding:3px 8px;font-size:0.72rem;" onclick="adminEditStageScore('${escapeHtml(studentId)}','${st.stageId}',${hasScore ? d.bestScore : 0})">✏️ 調分</button>
+        </td>
+      </tr>`;
+    }).join('');
+
+    const testedAvg = completed > 0 ? Math.round(scoreSum / completed) : 0;
+    const allAvg = Math.round(scoreSum / SHEETS_STAGES.length);
+
+    bodyEl.innerHTML = `
+      <div class="ref-kpi-grid">
+        <div class="ref-kpi"><span>📌 同步狀態</span><strong>${escapeHtml(cloudSyncedNote)}</strong></div>
+        <div class="ref-kpi"><span>✅ 已完成關數</span><strong>${completed} / ${SHEETS_STAGES.length} 關</strong></div>
+        <div class="ref-kpi"><span>📊 已測關卡平均</span><strong>${completed > 0 ? testedAvg + ' 分' : '尚未測驗'}</strong></div>
+        <div class="ref-kpi"><span>🏆 20 關總平均</span><strong>${allAvg} 分</strong></div>
+      </div>
+      <div class="admin-table-wrap" style="max-height:52vh;overflow-y:auto;">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>關卡</th>
+              <th>主題名稱</th>
+              <th>狀態</th>
+              <th>正式得分</th>
+              <th>次數</th>
+              <th>完成時間</th>
+              <th>教師操作</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  };
+
+  // 先用現有快取秒開顯示，再向雲端拉取該生最新完整明細（含 unitHistory）
+  drawBody('正在向雲端取得最新紀錄…');
+  const ok = await pullSingleStudentFromCloud({
+    class: baseInfo.class,
+    seat: baseInfo.seat,
+    name: baseInfo.name,
+    studentId: String(studentId)
+  });
+  drawBody(ok ? '☁️ 已同步雲端最新紀錄' : '⚠️ 離線顯示本機快取');
+  renderAdminTable();
+};
+
+window.adminEditStageScore = async function(studentId, stageId, curScore) {
+  const input = prompt(`請輸入要修改的 ${stageId} 正式分數（0～100）：`, String(curScore));
+  if (input === null) return;
+  const num = Number(input);
+  if (isNaN(num) || num < 0 || num > 100) {
+    alert('❌ 請輸入 0～100 之間的有效數字！');
+    return;
+  }
+  const rosterMatch = (appState.roster || []).find(r => String(r.studentId) === String(studentId));
+  const rec = getStudentRecord(rosterMatch || { class: '未知', seat: 0, name: studentId, studentId });
+  if (!rec.stages[stageId]) rec.stages[stageId] = { attempts: 1, bestScore: num, lastScore: num, history: [] };
+  rec.stages[stageId].bestScore = num;
+  rec.stages[stageId].lastScore = num;
+  rec.stages[stageId].attempts = Math.max(1, rec.stages[stageId].attempts || 1);
+  rec.stages[stageId].history.push({
+    attempt: rec.stages[stageId].attempts,
+    score: num,
+    time: new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }) + ' (教師調分)'
+  });
+  saveRecords();
+
+  const ok = await syncToCloud('update_score', {
+    studentId: String(studentId),
+    unitId: stageId,
+    newScore: num,
+    student: { class: rec.class, seat: rec.seat, name: rec.name, studentId: String(studentId) }
+  }, 2);
+
+  renderAdminTable();
+  openStudentDetailModal(studentId);
+  showToast(ok ? `✅ 已更新 ${stageId} 為 ${num} 分並同步至雲端！` : `⚠️ 已更新本機為 ${num} 分（雲端暫離線）`);
+};
+
 window.resetStudentAttempts = function(studentId) {
+  const rosterMatch = (appState.roster || []).find(r => String(r.studentId) === String(studentId));
   const r = appState.records[studentId];
-  if (!r) return;
-  if (!confirm(`確定要重置 ${r.name} 的全部 ${SHEETS_STAGES.length} 關嘗試次數（保留歷史最高分）？`)) return;
+  const displayName = (r && r.name) || (rosterMatch && rosterMatch.name) || studentId;
+  if (!r) {
+    showToast(`${displayName} 目前沒有測驗鎖定紀錄，無需重置。`);
+    return;
+  }
+  if (!confirm(`確定要重置 ${displayName} 在本機瀏覽器的全部 ${SHEETS_STAGES.length} 關測驗鎖定？`)) return;
   Object.values(r.stages || {}).forEach(st => { st.attempts = 0; });
   saveRecords();
   renderAdminTable();
-  showToast(`已重設 ${r.name} 的全部關卡機會！`);
+  showToast(`已重設 ${displayName} 的本機測驗鎖定！`);
 };
 
 window.exportScoresCSV = function() {
   const totalStages = SHEETS_STAGES.length;
-  const headers = ['班級', '座號', '姓名', '學號', `${totalStages}關平均`, ...SHEETS_STAGES.map(s => `第${s.stageNum}關_${s.title}`)];
-  const rows = Object.values(appState.records).map(r => {
-    const scores = SHEETS_STAGES.map(s => r.stages?.[s.stageId]?.bestScore ?? '');
-    const numeric = scores.filter(v => v !== '');
-    const avg = numeric.length ? Math.round(numeric.reduce((a, b) => a + b, 0) / totalStages) : 0;
-    return [r.class, r.seat, r.name, r.studentId, avg, ...scores];
+  const list = getMergedAdminStudentList(true);
+  if (list.length === 0) {
+    alert('⚠️ 目前篩選條件下沒有可匯出的學生資料，請先切換為「全部班級」或「顯示全部學生」！');
+    return;
+  }
+  const clsLabel = document.getElementById('adminClassFilter')?.value || '全校';
+  const headers = [
+    '班級', '座號', '姓名', '學號',
+    `已完成關數(/${totalStages})`, '已測關卡平均', `${totalStages}關總平均`,
+    ...SHEETS_STAGES.map(s => `第${s.stageNum}關_${s.title}`)
+  ];
+  const rows = list.map(r => {
+    const scores = SHEETS_STAGES.map(s => {
+      const val = r.stages?.[s.stageId]?.bestScore;
+      return (val !== null && val !== undefined) ? val : '';
+    });
+    return [
+      r.class,
+      r.seat || '',
+      r.name,
+      r.studentId,
+      r.completedCount,
+      r.testedAvg !== null ? r.testedAvg : '',
+      r.allAvg,
+      ...scores
+    ];
   });
   const csv = '\uFEFF' + [headers, ...rows].map(row => row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `SheetMaster_${totalStages}關成績報表_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `SheetMaster_${clsLabel}_${totalStages}關成績報表_${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
   a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(a.href);
+  }, 200);
+  showToast(`✅ 已匯出「${clsLabel}」共 ${list.length} 位學生的 CSV 成績報表！`);
 };
 
 window.exportBackupJSON = function() {

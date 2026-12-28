@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.4.0">
+  <link rel="stylesheet" href="sheets-style.css?v=1.5.0">
 </head>
 <body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
@@ -67,7 +67,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.4 | 2026-12-28 13:58
+          v1.5 | 2026-12-28 14:08
         </div>
       </div>
     </div>
@@ -227,15 +227,15 @@
     <section id="adminScreen" class="screen-view hidden">
       <div class="admin-panel-container">
         <div class="admin-top-actions">
-          <button class="secondary-btn" onclick="showScreen('lobbyScreen');renderLobby();">
-            <i class="fa-solid fa-arrow-left"></i> 返回 20 關任務大廳
+          <button class="secondary-btn" onclick="exitAdminPortal()">
+            <i class="fa-solid fa-arrow-left"></i> 返回首頁／大廳
           </button>
           <div class="admin-btn-cluster">
             <button class="primary-btn" id="btnCloudPullAdmin" onclick="pullFromCloudAdmin(this)">
               <i class="fa-solid fa-rotate"></i> 雲端同步最新數據
             </button>
             <button class="secondary-btn" onclick="exportScoresCSV()">
-              <i class="fa-solid fa-file-csv"></i> 匯出全班 20 關成績 (CSV)
+              <i class="fa-solid fa-file-csv"></i> 匯出成績報表 (CSV)
             </button>
             <button class="secondary-btn" onclick="exportBackupJSON()">
               <i class="fa-solid fa-download"></i> 備份資料庫 (JSON)
@@ -248,13 +248,18 @@
         </div>
 
         <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師管理後台・20 關雲端同步成績中心</h2>
-        <p class="section-desc">已串接 Cloudflare 雲端資料庫即時同步全校成績；每位學生每關嚴格限制測驗 1 次（跨機鎖定），老師可同步最新雲端數據並匯出全班報表。</p>
+        <p class="section-desc">已串接全校 115 級正式名條與 Cloudflare 雲端資料庫；可依班級檢視每位學生 20 關詳細測驗紀錄、手動調分並匯出完整班級 CSV 成績單。</p>
 
         <div class="admin-filter-row">
-          <select id="adminClassFilter" class="toolbar-select" onchange="renderAdminTable()">
-            <option value="">全部班級</option>
+          <select id="adminClassFilter" class="toolbar-select" style="max-width:170px;" onchange="renderAdminTable()">
+            <option value="">全部班級（全校名條）</option>
           </select>
-          <input type="text" id="adminSearchInput" class="form-control" style="max-width:260px;" placeholder="搜尋姓名、座號或學號..." oninput="renderAdminTable()">
+          <select id="adminStatusFilter" class="toolbar-select" style="max-width:190px;" onchange="renderAdminTable()">
+            <option value="all">顯示全部學生（含未測）</option>
+            <option value="tested">僅顯示已有測驗紀錄</option>
+          </select>
+          <input type="text" id="adminSearchInput" class="form-control" style="max-width:250px;" placeholder="搜尋姓名、座號或學號..." oninput="renderAdminTable()">
+          <span id="adminSummaryBadge" style="margin-left:auto;font-size:0.84rem;font-weight:800;color:var(--emerald-glow);align-self:center;"></span>
         </div>
 
         <div class="admin-table-wrap">
@@ -265,7 +270,8 @@
                 <th>座號</th>
                 <th>姓名</th>
                 <th>學號</th>
-                <th>通關數</th>
+                <th>已完成</th>
+                <th>已測平均</th>
                 <th>20關平均</th>
                 <th>各關成績 (S01~S20)</th>
                 <th>操作</th>
@@ -312,8 +318,21 @@
     </div>
   </div>
 
+  <!-- 彈窗：單一學生 20 關詳細測驗紀錄與調分檢視 -->
+  <div id="studentDetailModal" class="modal-overlay hidden" onclick="if(event.target===this) closeStudentDetailModal()">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <h3 id="studentDetailTitle"><i class="fa-solid fa-clipboard-list"></i> 學生詳細測驗紀錄</h3>
+        <button class="modal-close-btn" onclick="closeStudentDetailModal()">✕</button>
+      </div>
+      <div class="modal-body" id="studentDetailBody">
+        <div style="text-align:center;padding:24px;color:var(--text-muted);">載入中…</div>
+      </div>
+    </div>
+  </div>
+
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.4.0"></script>
-  <script src="sheets-app.js?v=1.4.0"></script>
+  <script src="sheets-data.js?v=1.5.0"></script>
+  <script src="sheets-app.js?v=1.5.0"></script>
 </body>
 </html>
