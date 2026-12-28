@@ -216,6 +216,7 @@ function getStudentRecord(student) {
       name: student.name,
       studentId: id,
       isGuest: !!student.isGuest,
+      isTeacherDemo: !!student.isTeacherDemo,
       stages: {}
     };
   }
@@ -446,9 +447,9 @@ async function pullAllFromCloud(targetClass = '') {
     if (!res.ok) { updateCloudBadge(false); return { ok: false, count: 0, testedCount: 0 }; }
     const data = await res.json();
     if (data && data.studentScores) {
-      // 1. 救援補傳本機有而雲端漏傳的 S01~S20 成績
+      // 1. 救援補傳本機有而雲端漏傳的 S01~S20 成績（排除訪客與教師示範）
       for (const localRec of Object.values(appState.records)) {
-        if (!localRec || !localRec.studentId || localRec.isGuest) continue;
+        if (!localRec || !localRec.studentId || localRec.isGuest || localRec.isTeacherDemo || localRec.studentId === 'TEACHER_DEMO') continue;
         await recoverUnsyncedStageScores(localRec, data.studentScores[localRec.studentId]);
       }
 
@@ -537,12 +538,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     .then(r => updateCloudBadge(r.ok))
     .catch(() => updateCloudBadge(false));
 
-  // 恢復正式學生登入階段（嚴格排除舊訪客工作階段並同步雲端測驗狀態）
+  // 恢復正式學生或已登入教師的示範階段（嚴格排除舊訪客工作階段並同步雲端測驗狀態）
   try {
     const sessRaw = sessionStorage.getItem(STORAGE_KEY_SESSION);
     if (sessRaw) {
       const parsed = JSON.parse(sessRaw);
-      if (parsed && !parsed.isGuest) {
+      if (parsed && parsed.isTeacherDemo && isTeacherLoggedIn()) {
+        appState.currentStudent = parsed;
+        updateStudentBadge();
+        showScreen('lobbyScreen');
+        renderLobby();
+        return;
+      }
+      if (parsed && !parsed.isGuest && !parsed.isTeacherDemo) {
         appState.currentStudent = parsed;
         updateStudentBadge();
         showScreen('lobbyScreen');
@@ -637,13 +645,41 @@ function updateStudentBadge() {
   const logoutBtn = document.getElementById('btnLogout');
   if (appState.currentStudent) {
     const s = appState.currentStudent;
-    slot.innerHTML = `<span class="student-pill"><i class="fa-solid fa-user-astronaut"></i> ${escapeHtml(s.class)} ${s.seat ? s.seat + '號 ' : ''}${escapeHtml(s.name)}</span>`;
+    if (s.isTeacherDemo) {
+      slot.innerHTML = `<span class="student-pill" style="background:rgba(139,92,246,0.16);border-color:rgba(139,92,246,0.5);color:#7c3aed;"><i class="fa-solid fa-chalkboard-user"></i> 教師示範闖關（不限次數）</span>`;
+    } else {
+      slot.innerHTML = `<span class="student-pill"><i class="fa-solid fa-user-astronaut"></i> ${escapeHtml(s.class)} ${s.seat ? s.seat + '號 ' : ''}${escapeHtml(s.name)}</span>`;
+    }
     logoutBtn.classList.remove('hidden');
   } else {
     slot.innerHTML = '';
     logoutBtn.classList.add('hidden');
   }
 }
+
+// 教師登入後一鍵進入全 20 關測驗闖關（不限次數、不寫入學生雲端成績）
+window.enterTeacherDemoQuest = function() {
+  if (!isTeacherLoggedIn()) {
+    openAdminPortal();
+    return;
+  }
+  stopAdminAutoRefresh();
+  appState.currentStudent = {
+    class: '教師示範',
+    seat: 0,
+    studentId: 'TEACHER_DEMO',
+    name: '教師示範模式',
+    isGuest: false,
+    isTeacherDemo: true
+  };
+  sessionStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(appState.currentStudent));
+  getStudentRecord(appState.currentStudent);
+  updateStudentBadge();
+  sfx.click();
+  showScreen('lobbyScreen');
+  renderLobby();
+  showToast('👩‍🏫 已進入「教師示範闖關模式」！全 20 關不限次數自由測驗，不影響學生雲端成績');
+};
 
 window.logoutStudent = function() {
   if (!confirm('確定要登出並切換學生身分嗎？')) return;
@@ -667,11 +703,12 @@ function renderLobby() {
   let attemptedStages = 0;
 
   const totalStages = SHEETS_STAGES.length;
+  const isTeacherDemo = !!appState.currentStudent.isTeacherDemo;
   grid.innerHTML = '';
   SHEETS_STAGES.forEach((stage, idx) => {
     const st = rec.stages[stage.stageId] || { attempts: 0, bestScore: null, lastScore: null, history: [] };
-    const remaining = Math.max(0, MAX_STAGE_ATTEMPTS - st.attempts);
-    const exhausted = remaining <= 0;
+    const remaining = isTeacherDemo ? 99 : Math.max(0, MAX_STAGE_ATTEMPTS - st.attempts);
+    const exhausted = !isTeacherDemo && remaining <= 0;
 
     if (st.bestScore !== null && st.bestScore >= 60) clearedCount++;
     if (st.bestScore !== null) {
@@ -679,8 +716,8 @@ function renderLobby() {
       attemptedStages++;
     }
 
-    const chanceCls = remaining > 0 ? 'chance-2' : 'chance-0';
-    const chanceText = remaining > 0 ? '尚未測驗（限 1 次）' : '已測驗完成（鎖定）';
+    const chanceCls = isTeacherDemo ? 'chance-2' : (remaining > 0 ? 'chance-2' : 'chance-0');
+    const chanceText = isTeacherDemo ? '教師模式（不限次數）' : (remaining > 0 ? '尚未測驗（限 1 次）' : '已測驗完成（鎖定）');
     const scoreText = st.bestScore !== null ? `${st.bestScore} 分` : (exhausted ? '0 分（中途離開）' : '尚未測驗');
 
     const card = document.createElement('div');
@@ -696,11 +733,13 @@ function renderLobby() {
       </div>
       <p class="stage-desc">${escapeHtml(stage.subtitle)}</p>
       <div class="stage-meta-row">
-        <span>正式成績：<strong style="color:var(--emerald-glow);">${scoreText}</strong></span>
+        <span>${isTeacherDemo ? '示範紀錄' : '正式成績'}：<strong style="color:var(--emerald-glow);">${scoreText}</strong></span>
         <span class="chance-badge ${chanceCls}">${chanceText}</span>
       </div>
       <button class="start-stage-btn" ${exhausted ? 'disabled' : ''} onclick="startStage(${idx})">
-        ${exhausted
+        ${isTeacherDemo
+          ? '<i class="fa-solid fa-play"></i> 教師示範測驗（不限次數・5 題隨機）'
+          : exhausted
           ? '<i class="fa-solid fa-lock"></i> 本關已完成測驗（限測一次）'
           : '<i class="fa-solid fa-play"></i> 開始正式測驗（僅限 1 次・5 題隨機）'
         }
@@ -720,12 +759,15 @@ function renderLobby() {
 window.startStage = async function(stageIdx) {
   const stage = SHEETS_STAGES[stageIdx];
   if (!stage || !appState.currentStudent) return;
+  const isTeacherDemo = !!appState.currentStudent.isTeacherDemo;
 
-  // 先等待先前所有雲端寫入完成（徹底杜絕上一關成績還沒寫完就被下一關覆寫吃分！）
-  await cloudWriteQueue.catch(() => {});
+  if (!isTeacherDemo) {
+    // 先等待先前所有雲端寫入完成（徹底杜絕上一關成績還沒寫完就被下一關覆寫吃分！）
+    await cloudWriteQueue.catch(() => {});
 
-  // 開考前向雲端複驗最新狀態，杜絕跨裝置/多分頁重複作答
-  await pullSingleStudentFromCloud(appState.currentStudent);
+    // 開考前向雲端複驗最新狀態，杜絕跨裝置/多分頁重複作答
+    await pullSingleStudentFromCloud(appState.currentStudent);
+  }
 
   const rec = getStudentRecord(appState.currentStudent);
   if (!rec.stages[stage.stageId]) {
@@ -733,24 +775,28 @@ window.startStage = async function(stageIdx) {
   }
   const st = rec.stages[stage.stageId];
 
-  if (st.attempts >= MAX_STAGE_ATTEMPTS) {
+  if (!isTeacherDemo && st.attempts >= MAX_STAGE_ATTEMPTS) {
     sfx.wrong();
     renderLobby();
     showToast('🔒 本關已測驗過！每關嚴格限制只能測驗一次。');
     return;
   }
 
-  // 立即於本機與雲端排程寫入鎖定本次測驗（使用純 ASCII 時間，避免 KV Metadata UTF-8 膨脹）
-  st.attempts = 1;
-  st.bestScore = 0;
-  saveRecords();
-  enqueueCloudWrite('sync_recovery', {
-    student: appState.currentStudent,
-    unitId: stage.stageId,
-    finalScore: 0,
-    attemptNumber: 1,
-    completedTime: getShortTaiwanTime()
-  }, 3);
+  if (isTeacherDemo) {
+    st.attempts = (st.attempts || 0) + 1;
+  } else {
+    // 立即於本機與雲端排程寫入鎖定本次測驗（使用純 ASCII 時間，避免 KV Metadata UTF-8 膨脹）
+    st.attempts = 1;
+    st.bestScore = 0;
+    saveRecords();
+    enqueueCloudWrite('sync_recovery', {
+      student: appState.currentStudent,
+      unitId: stage.stageId,
+      finalScore: 0,
+      attemptNumber: 1,
+      completedTime: getShortTaiwanTime()
+    }, 3);
+  }
 
   appState.activeStageIdx = stageIdx;
   appState.currentAttemptNum = st.attempts;
@@ -1873,8 +1919,8 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
     timeout: false
   });
 
-  // 逐題即時落盤並排程同步最新累積得分至雲端（防中途斷線吃分，且教師後台可即時看到分數上升！）
-  if (appState.currentStudent) {
+  // 逐題即時落盤並排程同步最新累積得分至雲端（教師示範模式不寫入學生雲端資料庫）
+  if (appState.currentStudent && !appState.currentStudent.isTeacherDemo) {
     const curStage = SHEETS_STAGES[appState.activeStageIdx];
     const recLive = getStudentRecord(appState.currentStudent);
     if (!recLive.stages[curStage.stageId]) {
@@ -1986,18 +2032,22 @@ function concludeStage() {
     </div>`;
   }).join('');
 
+  const isTeacherDemo = !!appState.currentStudent.isTeacherDemo;
   const nextStageIdx = appState.activeStageIdx + 1;
   const nextStageRec = nextStageIdx < SHEETS_STAGES.length ? rec.stages[SHEETS_STAGES[nextStageIdx].stageId] : null;
-  const canStartNext = nextStageIdx < SHEETS_STAGES.length && (!nextStageRec || nextStageRec.attempts < MAX_STAGE_ATTEMPTS);
+  const canStartNext = nextStageIdx < SHEETS_STAGES.length && (isTeacherDemo || !nextStageRec || nextStageRec.attempts < MAX_STAGE_ATTEMPTS);
 
   document.getElementById('resultDetailsContainer').innerHTML = `
     <div class="result-score-big">${score} <span style="font-size:1.2rem;color:var(--text-muted);">/ 100 分</span></div>
-    <div id="resultCloudBadge" class="result-cloud-badge syncing">
-      <i class="fa-solid fa-spinner fa-spin"></i> 正在將成績同步至雲端資料庫…
+    <div id="resultCloudBadge" class="result-cloud-badge ${isTeacherDemo ? 'ok' : 'syncing'}">
+      ${isTeacherDemo
+        ? '<i class="fa-solid fa-chalkboard-user"></i> 教師示範模式（不寫入學生雲端成績，可無限次重測）'
+        : '<i class="fa-solid fa-spinner fa-spin"></i> 正在將成績同步至雲端資料庫…'
+      }
     </div>
     <p style="color:var(--text-muted);font-size:0.9rem;margin-top:6px;">
-      正式鎖定成績：<strong style="color:var(--emerald-glow);">${st.bestScore} 分</strong> ｜
-      每關嚴格限測 1 次（已鎖定）｜
+      ${isTeacherDemo ? '示範最高分' : '正式鎖定成績'}：<strong style="color:var(--emerald-glow);">${st.bestScore} 分</strong> ｜
+      ${isTeacherDemo ? '教師模式（可隨時重測）' : '每關嚴格限測 1 次（已鎖定）'}｜
       作答耗時：${elapsed} 秒
     </p>
     <div class="result-matrix-grid">${matrixHtml}</div>
@@ -2005,27 +2055,36 @@ function concludeStage() {
       <button class="secondary-btn" onclick="showScreen('lobbyScreen');renderLobby();">
         <i class="fa-solid fa-grid-2"></i> 返回 ${SHEETS_STAGES.length} 關大廳
       </button>
-      ${canStartNext ? `
-        <button class="primary-btn" id="btnNextStageAfterSync" disabled onclick="startStage(${nextStageIdx})">
-          <i class="fa-solid fa-spinner fa-spin"></i> 同步成績中，請稍候…
+      ${isTeacherDemo ? `
+        <button class="secondary-btn" onclick="startStage(${appState.activeStageIdx})">
+          <i class="fa-solid fa-rotate-right"></i> 教師再測一次本關
         </button>
       ` : ''}
-      <button class="secondary-btn" onclick="copyOverallReceipt()">
-        <i class="fa-solid fa-copy"></i> 複製成績憑證（貼回 Classroom）
-      </button>
+      ${canStartNext ? `
+        <button class="primary-btn" id="btnNextStageAfterSync" ${isTeacherDemo ? '' : 'disabled'} onclick="startStage(${nextStageIdx})">
+          ${isTeacherDemo ? `前進第 ${nextStageIdx + 1} 關 ➔` : '<i class="fa-solid fa-spinner fa-spin"></i> 同步成績中，請稍候…'}
+        </button>
+      ` : ''}
+      ${!isTeacherDemo ? `
+        <button class="secondary-btn" onclick="copyOverallReceipt()">
+          <i class="fa-solid fa-copy"></i> 複製成績憑證（貼回 Classroom）
+        </button>
+      ` : ''}
     </div>
   `;
 
   showScreen('resultScreen');
 
-  enqueueCloudWrite('sync_recovery', submitPayload, 3).then(ok => {
-    updateResultCloudBadge(ok);
-    const nextBtn = document.getElementById('btnNextStageAfterSync');
-    if (nextBtn) {
-      nextBtn.disabled = false;
-      nextBtn.innerHTML = `前進第 ${nextStageIdx + 1} 關 ➔`;
-    }
-  });
+  if (!isTeacherDemo) {
+    enqueueCloudWrite('sync_recovery', submitPayload, 3).then(ok => {
+      updateResultCloudBadge(ok);
+      const nextBtn = document.getElementById('btnNextStageAfterSync');
+      if (nextBtn) {
+        nextBtn.disabled = false;
+        nextBtn.innerHTML = `前進第 ${nextStageIdx + 1} 關 ➔`;
+      }
+    });
+  }
 }
 
 function updateResultCloudBadge(ok) {
@@ -2171,6 +2230,11 @@ window.exitAdminPortal = function() {
 window.logoutTeacherAdmin = function() {
   if (!confirm('確定要登出教師後台？（下次進入需重新輸入隱藏密碼）')) return;
   localStorage.removeItem(STORAGE_KEY_TEACHER_AUTH);
+  if (appState.currentStudent && appState.currentStudent.isTeacherDemo) {
+    appState.currentStudent = null;
+    sessionStorage.removeItem(STORAGE_KEY_SESSION);
+    updateStudentBadge();
+  }
   stopAdminAutoRefresh();
   exitAdminPortal();
   showToast('🔒 已鎖定教師管理權限');
@@ -2367,9 +2431,9 @@ function getMergedAdminStudentList(applyFilters = true) {
     });
   });
 
-  // 2. 補入任何非名條但存在於 records 的學生（排除舊訪客）
+  // 2. 補入任何非名條但存在於 records 的學生（排除舊訪客與教師示範帳號）
   Object.values(appState.records || {}).forEach(rec => {
-    if (!rec || !rec.studentId || rec.isGuest) return;
+    if (!rec || !rec.studentId || rec.isGuest || rec.isTeacherDemo || rec.studentId === 'TEACHER_DEMO') return;
     const sid = String(rec.studentId);
     if (!byId.has(sid)) {
       if (!classOrder.has(rec.class)) classOrder.set(rec.class, classOrder.size);

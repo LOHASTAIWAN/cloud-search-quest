@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.6.0">
+  <link rel="stylesheet" href="sheets-style.css?v=1.7.0">
 </head>
 <body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
@@ -67,7 +67,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.6 | 2026-12-28 14:42
+          v1.7 | 2026-12-28 14:48
         </div>
       </div>
     </div>
@@ -227,9 +227,14 @@
     <section id="adminScreen" class="screen-view hidden">
       <div class="admin-panel-container">
         <div class="admin-top-actions">
-          <button class="secondary-btn" onclick="exitAdminPortal()">
-            <i class="fa-solid fa-arrow-left"></i> 返回首頁／大廳
-          </button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="secondary-btn" onclick="exitAdminPortal()">
+              <i class="fa-solid fa-arrow-left"></i> 返回首頁／大廳
+            </button>
+            <button class="primary-btn" style="background:linear-gradient(135deg,#8b5cf6,#ec4899);color:#fff;" onclick="enterTeacherDemoQuest()" title="以教師身分直接進入全 20 關示範闖關（不限次數、不影響學生雲端成績）">
+              <i class="fa-solid fa-gamepad"></i> 教師直接測驗闖關
+            </button>
+          </div>
           <div class="admin-btn-cluster">
             <label class="admin-auto-toggle" title="開啟後每 10 秒自動從雲端即時抓取本班最新作答成績">
               <input type="checkbox" id="adminAutoRefreshToggle" checked onchange="toggleAdminAutoRefresh(this.checked)">
@@ -404,7 +409,7 @@
   </div>
 
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.6.0"></script>
-  <script src="sheets-app.js?v=1.6.0"></script>
+  <script src="sheets-data.js?v=1.7.0"></script>
+  <script src="sheets-app.js?v=1.7.0"></script>
 </body>
 </html>
