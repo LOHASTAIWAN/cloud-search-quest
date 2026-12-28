@@ -1496,6 +1496,82 @@ body {
 }
 .admin-table th { color: var(--cyan-glow); }
 
+.admin-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--emerald-glow);
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.admin-auto-toggle input { width: 15px; height: 15px; accent-color: #10b981; cursor: pointer; }
+
+.pwd-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.pwd-input-wrap .form-control { padding-right: 42px; }
+.pwd-eye-btn {
+  position: absolute;
+  right: 8px;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 6px;
+  font-size: 0.95rem;
+}
+.pwd-eye-btn:hover { color: var(--cyan-glow); }
+
+.admin-qbank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 68vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.qbank-card {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1.5px solid var(--border-glow);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+body[data-theme="fresh"] .qbank-card { background: #faf6f1; }
+.qbank-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+.qbank-ans-box {
+  background: rgba(16, 185, 129, 0.14);
+  border-left: 3.5px solid #10b981;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 0.84rem;
+}
+.qbank-ans-box code {
+  font-family: var(--font-mono);
+  font-weight: 800;
+  color: #059669;
+}
+.qbank-exp {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
 #confettiCanvas {
   position: fixed;
   inset: 0;

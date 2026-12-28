@@ -8,8 +8,14 @@
 const MAX_STAGE_ATTEMPTS = 1; // 嚴格單次測驗：每關只能測驗一次（雲端跨機同步鎖定）
 const STORAGE_KEY_RECORDS = 'SHEETMASTER_RECORDS_V1';
 const STORAGE_KEY_SESSION = 'SHEETMASTER_SESSION_V1';
+const STORAGE_KEY_TEACHER_AUTH = 'SHEETMASTER_TEACHER_AUTH_V1';
 const ADMIN_PASSCODE = 'cyhs116admin';
 const DEFAULT_CF_WORKER_URL = 'https://cybercloud-backend.fruit-a1-english.workers.dev';
+
+// 序列化的雲端寫入排程佇列（徹底根除連按「前進下一關」造成的 Cloudflare KV 併發覆寫吃分！）
+let cloudWriteQueue = Promise.resolve();
+let adminAutoRefreshTimer = null;
+let adminSyncInFlight = false;
 
 function getValidCloudUrl() {
   try {
@@ -371,9 +377,65 @@ async function pullSingleStudentFromCloud(student) {
   return false;
 }
 
-// 拉取全校雲端資料庫（教師後台同步，並自動將本機漏傳成績補傳雲端）
-async function pullAllFromCloud() {
+// 將所有雲端寫入強制排隊依序執行，確保前一次寫入確實落盤 KV 後才發送下一次，杜絕吃分覆寫！
+function enqueueCloudWrite(action, payload, maxRetries = 3) {
+  const job = cloudWriteQueue
+    .catch(() => {})
+    .then(() => syncToCloud(action, payload, maxRetries));
+  cloudWriteQueue = job.catch(() => false);
+  return job;
+}
+
+function getShortTaiwanTime() {
+  try {
+    const d = new Date();
+    const tw = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Taipei' }));
+    const pad = n => String(n).padStart(2, '0');
+    return `${tw.getFullYear()}/${pad(tw.getMonth() + 1)}/${pad(tw.getDate())} ${pad(tw.getHours())}:${pad(tw.getMinutes())}:${pad(tw.getSeconds())}`;
+  } catch (e) {
+    return new Date().toISOString().slice(0, 19).replace('T', ' ');
+  }
+}
+
+// 批次直連 KV.get 拉取指定學號群的最新真實紀錄（完全繞過 KV.list 60 秒快取延遲！）
+async function batchPullStudentsRealtime(studentIds, concurrency = 10) {
+  const uniqueIds = [...new Set((studentIds || []).map(String).filter(Boolean))];
+  if (!uniqueIds.length || !appState.cfWorkerUrl) return 0;
+  let updated = 0;
+  for (let i = 0; i < uniqueIds.length; i += concurrency) {
+    const slice = uniqueIds.slice(i, i + concurrency);
+    await Promise.all(slice.map(async (sid) => {
+      try {
+        const res = await fetch(appState.cfWorkerUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'get_student_detail', studentId: sid }),
+          cache: 'no-store'
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.success && data.student) {
+          const hasS = SHEETS_STAGES.some(s =>
+            (data.student.unitScores && data.student.unitScores[s.stageId] !== undefined) ||
+            (data.student.unitAttempts && data.student.unitAttempts[s.stageId] > 0)
+          );
+          if (hasS || appState.records[sid]) {
+            mergeCloudStudentIntoLocal(data.student);
+            updated++;
+          }
+        }
+      } catch (e) {}
+    }));
+  }
+  if (updated > 0) saveRecords();
+  return updated;
+}
+
+// 拉取全校雲端資料庫（教師後台同步：先取全校總表 + 今日登入名單，再直連單生 KV.get 消除 60 秒延遲！）
+async function pullAllFromCloud(targetClass = '') {
   if (!appState.cfWorkerUrl) { updateCloudBadge(false); return { ok: false, count: 0, testedCount: 0 }; }
+  if (adminSyncInFlight) return { ok: true, count: Object.keys(appState.records).length, testedCount: 0, skipped: true };
+  adminSyncInFlight = true;
   try {
     const res = await fetch(appState.cfWorkerUrl, {
       method: 'POST',
@@ -384,33 +446,67 @@ async function pullAllFromCloud() {
     if (!res.ok) { updateCloudBadge(false); return { ok: false, count: 0, testedCount: 0 }; }
     const data = await res.json();
     if (data && data.studentScores) {
-      // 先救援補傳本機有而雲端漏傳的 S01~S20 成績
+      // 1. 救援補傳本機有而雲端漏傳的 S01~S20 成績
       for (const localRec of Object.values(appState.records)) {
         if (!localRec || !localRec.studentId || localRec.isGuest) continue;
         await recoverUnsyncedStageScores(localRec, data.studentScores[localRec.studentId]);
       }
 
-      // 合併雲端所有具 S01~S20 紀錄的學生
-      let testedCount = 0;
+      // 2. 合併 get_all_data 基線資料
+      const realtimeTargets = new Set();
       Object.values(data.studentScores).forEach(stu => {
         const hasSheetStage = SHEETS_STAGES.some(s =>
           (stu.unitScores && stu.unitScores[s.stageId] !== undefined) ||
           (stu.unitAttempts && stu.unitAttempts[s.stageId] > 0)
         );
         if (hasSheetStage) {
-          testedCount++;
           mergeCloudStudentIntoLocal(stu);
+          realtimeTargets.add(String(stu.studentId));
         } else if (appState.records[stu.studentId]) {
           mergeCloudStudentIntoLocal(stu);
+          realtimeTargets.add(String(stu.studentId));
         }
       });
+
+      // 3. 把近 12 小時登入的活躍學生＋目前篩選班級的全部學生都加入直連 KV.get 清單，徹底消除 KV.list 60 秒快取延遲！
+      const nowMs = Date.now();
+      (data.loginLogs || []).forEach(l => {
+        if (l && l.studentId && (!l.timestamp || (nowMs - l.timestamp) < 12 * 3600 * 1000)) {
+          realtimeTargets.add(String(l.studentId));
+        }
+      });
+      const clsToSync = targetClass || (document.getElementById('adminClassFilter')?.value || '').trim();
+      if (clsToSync) {
+        (appState.roster || []).forEach(st => {
+          if (st.class === clsToSync) realtimeTargets.add(String(st.studentId));
+        });
+      }
+
+      // 4. 平行直連 KV.get 抓取最即時成績
+      if (realtimeTargets.size > 0) {
+        await batchPullStudentsRealtime(Array.from(realtimeTargets), 10);
+      }
+
       saveRecords();
       updateCloudBadge(true);
+
+      // 計算目前有 S01~S20 紀錄的學生總數
+      let testedCount = 0;
+      Object.values(appState.records).forEach(r => {
+        if (r && r.stages && Object.values(r.stages).some(st => st && (st.attempts > 0 || st.bestScore !== null))) {
+          testedCount++;
+        }
+      });
+
+      const tsEl = document.getElementById('adminLastSyncText');
+      if (tsEl) tsEl.textContent = `☁️ 最後即時同步：${getShortTaiwanTime()}`;
       return { ok: true, count: Object.keys(appState.records).length, testedCount };
     }
   } catch (err) {
     console.warn('拉取全校雲端資料庫失敗:', err);
     updateCloudBadge(false);
+  } finally {
+    adminSyncInFlight = false;
   }
   return { ok: false, count: 0, testedCount: 0 };
 }
@@ -520,9 +616,9 @@ window.handleStudentLogin = async function() {
   getStudentRecord(appState.currentStudent);
   saveRecords();
 
-  // 先從雲端拉取該生已測驗紀錄（防止換機重考），並寫入登入日誌
+  // 先從雲端拉取該生已測驗紀錄（防止換機重考），並排隊寫入登入日誌
   await pullSingleStudentFromCloud(appState.currentStudent);
-  syncToCloud('log_login', appState.currentStudent, 2);
+  enqueueCloudWrite('log_login', appState.currentStudent, 2);
 
   if (btn) {
     btn.disabled = false;
@@ -625,6 +721,9 @@ window.startStage = async function(stageIdx) {
   const stage = SHEETS_STAGES[stageIdx];
   if (!stage || !appState.currentStudent) return;
 
+  // 先等待先前所有雲端寫入完成（徹底杜絕上一關成績還沒寫完就被下一關覆寫吃分！）
+  await cloudWriteQueue.catch(() => {});
+
   // 開考前向雲端複驗最新狀態，杜絕跨裝置/多分頁重複作答
   await pullSingleStudentFromCloud(appState.currentStudent);
 
@@ -641,16 +740,17 @@ window.startStage = async function(stageIdx) {
     return;
   }
 
-  // 立即於本機與雲端鎖定本次測驗（防重整洗分、防中途關分頁換機重考）
+  // 立即於本機與雲端排程寫入鎖定本次測驗（使用純 ASCII 時間，避免 KV Metadata UTF-8 膨脹）
   st.attempts = 1;
+  st.bestScore = 0;
   saveRecords();
-  syncToCloud('sync_recovery', {
+  enqueueCloudWrite('sync_recovery', {
     student: appState.currentStudent,
     unitId: stage.stageId,
     finalScore: 0,
     attemptNumber: 1,
-    completedTime: new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }) + ' (作答中)'
-  }, 2);
+    completedTime: getShortTaiwanTime()
+  }, 3);
 
   appState.activeStageIdx = stageIdx;
   appState.currentAttemptNum = st.attempts;
@@ -1772,6 +1872,32 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
     usedHint: appState.usedHint,
     timeout: false
   });
+
+  // 逐題即時落盤並排程同步最新累積得分至雲端（防中途斷線吃分，且教師後台可即時看到分數上升！）
+  if (appState.currentStudent) {
+    const curStage = SHEETS_STAGES[appState.activeStageIdx];
+    const recLive = getStudentRecord(appState.currentStudent);
+    if (!recLive.stages[curStage.stageId]) {
+      recLive.stages[curStage.stageId] = { attempts: 1, bestScore: 0, lastScore: 0, history: [] };
+    }
+    const stLive = recLive.stages[curStage.stageId];
+    stLive.attempts = Math.max(1, stLive.attempts || 1);
+    stLive.lastScore = appState.liveScore;
+    if (stLive.bestScore === null || appState.liveScore > stLive.bestScore) {
+      stLive.bestScore = appState.liveScore;
+    }
+    saveRecords();
+    if (earned > 0) {
+      enqueueCloudWrite('sync_recovery', {
+        student: appState.currentStudent,
+        unitId: curStage.stageId,
+        finalScore: appState.liveScore,
+        attemptNumber: 1,
+        completedTime: getShortTaiwanTime()
+      }, 2);
+    }
+  }
+
   updateQuizHud();
 
   const fb = document.getElementById('feedbackArea');
@@ -1816,17 +1942,21 @@ function concludeStage() {
   const stage = SHEETS_STAGES[appState.activeStageIdx];
   const score = appState.liveScore;
   const elapsed = Math.max(1, Math.round((Date.now() - appState.stageStartTime) / 1000));
-  const timeStr = new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+  const timeStr = getShortTaiwanTime();
 
   const rec = getStudentRecord(appState.currentStudent);
+  if (!rec.stages[stage.stageId]) {
+    rec.stages[stage.stageId] = { attempts: 1, bestScore: score, lastScore: score, history: [] };
+  }
   const st = rec.stages[stage.stageId];
   st.attempts = Math.max(1, st.attempts || 1);
   st.lastScore = score;
   if (st.bestScore === null || score > st.bestScore) st.bestScore = score;
+  if (!Array.isArray(st.history)) st.history = [];
   st.history.push({ attempt: 1, score, elapsed, time: timeStr });
   saveRecords();
 
-  // 即時將本關正式成績同步至 Cloudflare Worker 雲端資料庫（使用 sync_recovery 確保單次測驗次數精準為 1 且保留成績與歷程）
+  // 排程寫入正式完賽成績與完整歷程至 Cloudflare KV（序列寫入，絕不被下一關覆寫！）
   const submitPayload = {
     student: appState.currentStudent,
     unitId: stage.stageId,
@@ -1876,8 +2006,8 @@ function concludeStage() {
         <i class="fa-solid fa-grid-2"></i> 返回 ${SHEETS_STAGES.length} 關大廳
       </button>
       ${canStartNext ? `
-        <button class="primary-btn" onclick="startStage(${nextStageIdx})">
-          前進第 ${nextStageIdx + 1} 關 ➔
+        <button class="primary-btn" id="btnNextStageAfterSync" disabled onclick="startStage(${nextStageIdx})">
+          <i class="fa-solid fa-spinner fa-spin"></i> 同步成績中，請稍候…
         </button>
       ` : ''}
       <button class="secondary-btn" onclick="copyOverallReceipt()">
@@ -1888,8 +2018,13 @@ function concludeStage() {
 
   showScreen('resultScreen');
 
-  syncToCloud('sync_recovery', submitPayload, 3).then(ok => {
+  enqueueCloudWrite('sync_recovery', submitPayload, 3).then(ok => {
     updateResultCloudBadge(ok);
+    const nextBtn = document.getElementById('btnNextStageAfterSync');
+    if (nextBtn) {
+      nextBtn.disabled = false;
+      nextBtn.innerHTML = `前進第 ${nextStageIdx + 1} 關 ➔`;
+    }
   });
 }
 
@@ -1912,7 +2047,7 @@ window.retrySubmitLastScore = async function() {
     el.className = 'result-cloud-badge syncing';
     el.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 正在重新上傳成績至雲端…';
   }
-  const ok = await syncToCloud('sync_recovery', appState.lastSubmitPayload, 3);
+  const ok = await enqueueCloudWrite('sync_recovery', appState.lastSubmitPayload, 3);
   updateResultCloudBadge(ok);
   showToast(ok ? '✅ 成績補傳雲端成功！' : '❌ 仍無法連線雲端，請稍後再試或先複製成績憑證');
 };
@@ -1987,7 +2122,44 @@ window.copyOverallReceipt = function() {
     .catch(() => prompt('請手動複製以下憑證：', text));
 };
 
+function isTeacherLoggedIn() {
+  return localStorage.getItem(STORAGE_KEY_TEACHER_AUTH) === '1';
+}
+
+function stopAdminAutoRefresh() {
+  if (adminAutoRefreshTimer) {
+    clearInterval(adminAutoRefreshTimer);
+    adminAutoRefreshTimer = null;
+  }
+}
+
+function startAdminAutoRefresh() {
+  stopAdminAutoRefresh();
+  const chk = document.getElementById('adminAutoRefreshToggle');
+  if (chk && !chk.checked) return;
+  adminAutoRefreshTimer = setInterval(async () => {
+    const scr = document.getElementById('adminScreen');
+    if (!scr || scr.classList.contains('hidden')) {
+      stopAdminAutoRefresh();
+      return;
+    }
+    const res = await pullAllFromCloud();
+    if (res.ok && !res.skipped) renderAdminTable();
+  }, 10000);
+}
+
+window.toggleAdminAutoRefresh = function(enabled) {
+  if (enabled) {
+    startAdminAutoRefresh();
+    showToast('⚡ 已開啟每 10 秒即時同步最新成績');
+  } else {
+    stopAdminAutoRefresh();
+    showToast('已暫停自動同步，可隨時手動點擊「立即同步最新成績」');
+  }
+};
+
 window.exitAdminPortal = function() {
+  stopAdminAutoRefresh();
   if (appState.currentStudent) {
     showScreen('lobbyScreen');
     renderLobby();
@@ -1996,18 +2168,68 @@ window.exitAdminPortal = function() {
   }
 };
 
+window.logoutTeacherAdmin = function() {
+  if (!confirm('確定要登出教師後台？（下次進入需重新輸入隱藏密碼）')) return;
+  localStorage.removeItem(STORAGE_KEY_TEACHER_AUTH);
+  stopAdminAutoRefresh();
+  exitAdminPortal();
+  showToast('🔒 已鎖定教師管理權限');
+};
+
+window.closeAdminLoginModal = function() {
+  const m = document.getElementById('adminLoginModal');
+  if (m) m.classList.add('hidden');
+};
+
+window.toggleAdminPwdVisibility = function() {
+  const inp = document.getElementById('adminPwdInput');
+  const btn = document.getElementById('btnTogglePwdVis');
+  if (!inp || !btn) return;
+  const isHidden = inp.type === 'password';
+  inp.type = isHidden ? 'text' : 'password';
+  btn.innerHTML = isHidden ? '<i class="fa-solid fa-eye-slash"></i>' : '<i class="fa-solid fa-eye"></i>';
+};
+
 window.openAdminPortal = async function() {
-  const pwd = prompt('請輸入教師後台管理密碼：');
-  if (pwd === null) return;
-  if (pwd !== ADMIN_PASSCODE) {
-    sfx.wrong();
-    alert('❌ 管理密碼錯誤！');
+  // 若已登入過教師權限，免重複輸入密碼，直接秒進後台！
+  if (isTeacherLoggedIn()) {
+    await enterAdminDashboard();
     return;
   }
+  const modal = document.getElementById('adminLoginModal');
+  const inp = document.getElementById('adminPwdInput');
+  const err = document.getElementById('adminLoginError');
+  const eyeBtn = document.getElementById('btnTogglePwdVis');
+  if (inp) { inp.value = ''; inp.type = 'password'; }
+  if (eyeBtn) eyeBtn.innerHTML = '<i class="fa-solid fa-eye"></i>';
+  if (err) err.classList.add('hidden');
+  if (modal) modal.classList.remove('hidden');
+  setTimeout(() => { if (inp) inp.focus(); }, 60);
+};
+
+window.submitTeacherLogin = async function() {
+  const inp = document.getElementById('adminPwdInput');
+  const err = document.getElementById('adminLoginError');
+  const pwd = (inp ? inp.value : '').trim();
+  if (pwd !== ADMIN_PASSCODE) {
+    sfx.wrong();
+    if (err) {
+      err.textContent = '❌ 教師管理密碼錯誤，請重新確認。';
+      err.classList.remove('hidden');
+    }
+    return;
+  }
+  localStorage.setItem(STORAGE_KEY_TEACHER_AUTH, '1');
+  closeAdminLoginModal();
+  sfx.correct();
+  showToast('✅ 教師登入成功！已記住登入狀態，之後可直接進入免重登');
+  await enterAdminDashboard();
+};
+
+async function enterAdminDashboard() {
   stopTimers();
   showScreen('adminScreen');
 
-  // 確保全校 115 級名條已載入，避免表格與匯出空白
   if (!appState.roster || appState.roster.length === 0) {
     try {
       const r = await fetch('students.json');
@@ -2018,19 +2240,100 @@ window.openAdminPortal = async function() {
     } catch (e) {}
   }
 
-  renderAdminTable();
-  const res = await pullAllFromCloud();
-  if (res.ok) {
-    renderAdminTable();
-    showToast(`☁️ 雲端同步完成！已載入全校名條，目前 ${res.testedCount} 位學生已有試算表測驗紀錄`);
+  // 初始化題庫關卡下拉選單
+  const qStageSel = document.getElementById('adminQStageFilter');
+  if (qStageSel && qStageSel.options.length <= 1) {
+    SHEETS_STAGES.forEach(st => {
+      const opt = document.createElement('option');
+      opt.value = st.stageId;
+      opt.textContent = `第 ${st.stageNum} 關：${st.title}（${st.skillRef}）`;
+      qStageSel.appendChild(opt);
+    });
   }
+
+  renderAdminTable();
+  renderAdminQuestionBank();
+  startAdminAutoRefresh();
+
+  const res = await pullAllFromCloud();
+  if (res.ok && !res.skipped) {
+    renderAdminTable();
+    showToast(`☁️ 已即時同步最新成績（目前 ${res.testedCount} 位學生有測驗紀錄）`);
+  }
+}
+
+window.onAdminClassChange = async function() {
+  renderAdminTable();
+  const cls = (document.getElementById('adminClassFilter')?.value || '').trim();
+  if (cls) {
+    const res = await pullAllFromCloud(cls);
+    if (res.ok) renderAdminTable();
+  }
+};
+
+window.switchAdminTab = function(tab) {
+  sfx.click();
+  document.getElementById('adminTabScores').classList.toggle('active', tab === 'scores');
+  document.getElementById('adminTabQuestions').classList.toggle('active', tab === 'questions');
+  document.getElementById('adminScoresPanel').classList.toggle('hidden', tab !== 'scores');
+  document.getElementById('adminQuestionsPanel').classList.toggle('hidden', tab !== 'questions');
+  if (tab === 'questions') renderAdminQuestionBank();
+};
+
+window.renderAdminQuestionBank = function() {
+  const listEl = document.getElementById('adminQuestionBankList');
+  const countEl = document.getElementById('adminQCountBadge');
+  if (!listEl) return;
+
+  const stFilter = (document.getElementById('adminQStageFilter')?.value || '').trim();
+  const typeFilter = (document.getElementById('adminQTypeFilter')?.value || '').trim();
+  const kw = (document.getElementById('adminQSearchInput')?.value || '').trim().toLowerCase();
+
+  const items = [];
+  SHEETS_STAGES.forEach(st => {
+    if (stFilter && st.stageId !== stFilter) return;
+    st.questions.forEach((q, qIdx) => {
+      if (typeFilter && q.type !== typeFilter) return;
+      const hay = `${st.title} ${st.skillRef} ${q.id} ${q.scenario} ${q.prompt} ${q.answer} ${q.explanation}`.toLowerCase();
+      if (kw && !hay.includes(kw)) return;
+      items.push({ st, q, qIdx });
+    });
+  });
+
+  if (countEl) countEl.textContent = `顯示 ${items.length} / 100 題`;
+  if (items.length === 0) {
+    listEl.innerHTML = `<div style="text-align:center;padding:24px;color:var(--text-muted);">查無符合關鍵字的題目</div>`;
+    return;
+  }
+
+  listEl.innerHTML = items.map(({ st, q, qIdx }) => {
+    let extraDetail = '';
+    if (q.type === 'drag_match' && q.config?.pairs) {
+      extraDetail = `<div style="font-size:0.78rem;color:var(--text-muted);"><strong>配對明細：</strong>${q.config.pairs.map(p => `[${escapeHtml(p.item)} ➔ ${escapeHtml(p.slot)}]`).join(' ｜ ')}</div>`;
+    } else if (q.type === 'order' && q.config?.steps) {
+      extraDetail = `<div style="font-size:0.78rem;color:var(--text-muted);"><strong>正確步驟：</strong>${q.config.steps.map((s, i) => `${i + 1}. ${escapeHtml(s)}`).join(' ➔ ')}</div>`;
+    }
+    return `<div class="qbank-card">
+      <div class="qbank-card-head">
+        <span class="stage-badge">第 ${st.stageNum} 關・Q${qIdx + 1} (${q.id})</span>
+        <span class="q-type-badge">${getTypeLabel(q.type)}</span>
+        <span class="q-diff-badge ${q.difficulty === 'hard' ? 'diff-hard' : 'diff-easy'}">${q.difficulty === 'hard' ? '進階 60s' : '基礎 40s'}</span>
+        <span style="color:var(--text-muted);margin-left:auto;">${escapeHtml(st.title)}</span>
+      </div>
+      <div style="font-size:0.84rem;color:var(--text-muted);"><strong>情境：</strong>${escapeHtml(q.scenario)}</div>
+      <div style="font-size:0.92rem;font-weight:800;"><strong>題目：</strong>${escapeHtml(q.prompt)}</div>
+      ${extraDetail}
+      <div class="qbank-ans-box"><strong>✅ 標準解答：</strong><code>${escapeHtml(q.answer)}</code></div>
+      <div class="qbank-exp"><strong>💡 解析：</strong>${escapeHtml(q.explanation)}</div>
+    </div>`;
+  }).join('');
 };
 
 window.pullFromCloudAdmin = async function(btnEl) {
   const orig = btnEl ? btnEl.innerHTML : '';
   if (btnEl) {
     btnEl.disabled = true;
-    btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 同步中…';
+    btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 即時同步中…';
   }
   const res = await pullAllFromCloud();
   if (btnEl) {
@@ -2039,7 +2342,7 @@ window.pullFromCloudAdmin = async function(btnEl) {
   }
   renderAdminTable();
   if (res.ok) {
-    showToast(`☁️ 雲端同步完成！目前共 ${res.testedCount} 位學生已有試算表測驗紀錄`);
+    showToast(`☁️ 即時同步完成！目前共 ${res.testedCount} 位學生有試算表測驗紀錄`);
   } else {
     alert('❌ 無法連線至雲端資料庫，請檢查網路後重試。');
   }
@@ -2282,7 +2585,7 @@ window.adminEditStageScore = async function(studentId, stageId, curScore) {
   });
   saveRecords();
 
-  const ok = await syncToCloud('update_score', {
+  const ok = await enqueueCloudWrite('update_score', {
     studentId: String(studentId),
     unitId: stageId,
     newScore: num,

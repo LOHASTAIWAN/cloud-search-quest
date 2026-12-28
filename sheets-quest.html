@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.5.0">
+  <link rel="stylesheet" href="sheets-style.css?v=1.6.0">
 </head>
 <body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
@@ -67,7 +67,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.5 | 2026-12-28 14:08
+          v1.6 | 2026-12-28 14:42
         </div>
       </div>
     </div>
@@ -223,7 +223,7 @@
       </div>
     </section>
 
-    <!-- 畫面 5：教師管理後台（密碼 cyhs116admin） -->
+    <!-- 畫面 5：教師管理後台（隱藏密碼登入・免重複登入・即時監控成績＋100題完整題庫） -->
     <section id="adminScreen" class="screen-view hidden">
       <div class="admin-panel-container">
         <div class="admin-top-actions">
@@ -231,54 +231,100 @@
             <i class="fa-solid fa-arrow-left"></i> 返回首頁／大廳
           </button>
           <div class="admin-btn-cluster">
+            <label class="admin-auto-toggle" title="開啟後每 10 秒自動從雲端即時抓取本班最新作答成績">
+              <input type="checkbox" id="adminAutoRefreshToggle" checked onchange="toggleAdminAutoRefresh(this.checked)">
+              <span>⚡ 10 秒即時同步</span>
+            </label>
             <button class="primary-btn" id="btnCloudPullAdmin" onclick="pullFromCloudAdmin(this)">
-              <i class="fa-solid fa-rotate"></i> 雲端同步最新數據
+              <i class="fa-solid fa-rotate"></i> 立即同步最新成績
             </button>
             <button class="secondary-btn" onclick="exportScoresCSV()">
               <i class="fa-solid fa-file-csv"></i> 匯出成績報表 (CSV)
             </button>
             <button class="secondary-btn" onclick="exportBackupJSON()">
-              <i class="fa-solid fa-download"></i> 備份資料庫 (JSON)
+              <i class="fa-solid fa-download"></i> 備份 (JSON)
             </button>
             <label class="secondary-btn" style="cursor:pointer;">
-              <i class="fa-solid fa-upload"></i> 匯入合併 (JSON)
+              <i class="fa-solid fa-upload"></i> 匯入 (JSON)
               <input type="file" accept=".json" style="display:none;" onchange="importBackupJSON(event)">
             </label>
+            <button class="secondary-btn" style="color:var(--rose-glow);border-color:rgba(244,63,94,0.4);" onclick="logoutTeacherAdmin()" title="鎖定教師權限並要求下次重輸入密碼">
+              <i class="fa-solid fa-lock"></i> 登出教師
+            </button>
           </div>
         </div>
 
-        <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師管理後台・20 關雲端同步成績中心</h2>
-        <p class="section-desc">已串接全校 115 級正式名條與 Cloudflare 雲端資料庫；可依班級檢視每位學生 20 關詳細測驗紀錄、手動調分並匯出完整班級 CSV 成績單。</p>
-
-        <div class="admin-filter-row">
-          <select id="adminClassFilter" class="toolbar-select" style="max-width:170px;" onchange="renderAdminTable()">
-            <option value="">全部班級（全校名條）</option>
-          </select>
-          <select id="adminStatusFilter" class="toolbar-select" style="max-width:190px;" onchange="renderAdminTable()">
-            <option value="all">顯示全部學生（含未測）</option>
-            <option value="tested">僅顯示已有測驗紀錄</option>
-          </select>
-          <input type="text" id="adminSearchInput" class="form-control" style="max-width:250px;" placeholder="搜尋姓名、座號或學號..." oninput="renderAdminTable()">
-          <span id="adminSummaryBadge" style="margin-left:auto;font-size:0.84rem;font-weight:800;color:var(--emerald-glow);align-self:center;"></span>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div>
+            <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師即時監控與題庫中心（已記住登入狀態）</h2>
+            <p class="section-desc">逐題即時寫入 Cloudflare KV（防覆寫排程佇列）＋ 直連單生即時拉取（零 60 秒快取延遲）；可隨時切換查看全部 20 關 100 題題目與解答。</p>
+          </div>
+          <span id="adminLastSyncText" style="font-size:0.8rem;font-weight:700;color:var(--cyan-glow);">尚未同步</span>
         </div>
 
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>班級</th>
-                <th>座號</th>
-                <th>姓名</th>
-                <th>學號</th>
-                <th>已完成</th>
-                <th>已測平均</th>
-                <th>20關平均</th>
-                <th>各關成績 (S01~S20)</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="adminTableBody"></tbody>
-          </table>
+        <!-- 教師後台雙分頁切換 -->
+        <div class="ref-tab-bar" style="margin-bottom:14px;">
+          <button type="button" class="ref-tab-btn active" id="adminTabScores" onclick="switchAdminTab('scores')">
+            📊 學生即時成績與紀錄監控
+          </button>
+          <button type="button" class="ref-tab-btn" id="adminTabQuestions" onclick="switchAdminTab('questions')">
+            📚 全 20 關・100 題完整題目與標準解答預覽
+          </button>
+        </div>
+
+        <!-- 分頁 A：學生即時成績 -->
+        <div id="adminScoresPanel">
+          <div class="admin-filter-row">
+            <select id="adminClassFilter" class="toolbar-select" style="max-width:170px;" onchange="onAdminClassChange()">
+              <option value="">全部班級（全校名條）</option>
+            </select>
+            <select id="adminStatusFilter" class="toolbar-select" style="max-width:190px;" onchange="renderAdminTable()">
+              <option value="all">顯示全部學生（含未測）</option>
+              <option value="tested">僅顯示已有測驗紀錄</option>
+            </select>
+            <input type="text" id="adminSearchInput" class="form-control" style="max-width:250px;" placeholder="搜尋姓名、座號或學號..." oninput="renderAdminTable()">
+            <span id="adminSummaryBadge" style="margin-left:auto;font-size:0.84rem;font-weight:800;color:var(--emerald-glow);align-self:center;"></span>
+          </div>
+
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>班級</th>
+                  <th>座號</th>
+                  <th>姓名</th>
+                  <th>學號</th>
+                  <th>已完成</th>
+                  <th>已測平均</th>
+                  <th>20關平均</th>
+                  <th>各關成績 (S01~S20)</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="adminTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 分頁 B：全 20 關 100 題題庫與解答即時檢視 -->
+        <div id="adminQuestionsPanel" class="hidden">
+          <div class="admin-filter-row">
+            <select id="adminQStageFilter" class="toolbar-select" style="max-width:260px;" onchange="renderAdminQuestionBank()">
+              <option value="">全部 20 關（100 題）</option>
+            </select>
+            <select id="adminQTypeFilter" class="toolbar-select" style="max-width:190px;" onchange="renderAdminQuestionBank()">
+              <option value="">全部題型</option>
+              <option value="sheet_click">試算表實際操作</option>
+              <option value="sheet_formula">試算表公式實作</option>
+              <option value="chart_lab">圖表實戰實驗室</option>
+              <option value="fill_blank">關鍵數據／指令填空</option>
+              <option value="drag_match">拖曳配對挑戰</option>
+              <option value="order">操作步驟排列</option>
+            </select>
+            <input type="text" id="adminQSearchInput" class="form-control" style="max-width:250px;" placeholder="搜尋題目、公式、解答關鍵字..." oninput="renderAdminQuestionBank()">
+            <span id="adminQCountBadge" style="margin-left:auto;font-size:0.84rem;font-weight:800;color:var(--cyan-glow);align-self:center;">共 100 題</span>
+          </div>
+          <div id="adminQuestionBankList" class="admin-qbank-list"></div>
         </div>
       </div>
     </section>
@@ -331,8 +377,34 @@
     </div>
   </div>
 
+  <!-- 彈窗：教師管理密碼登入（預設隱藏密碼，登入後自動記住無需重複輸入） -->
+  <div id="adminLoginModal" class="modal-overlay hidden" onclick="if(event.target===this) closeAdminLoginModal()">
+    <div class="modal-card" style="max-width:430px;">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-user-shield"></i> 教師管理後台登入</h3>
+        <button class="modal-close-btn" onclick="closeAdminLoginModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:0.86rem;color:var(--text-muted);">
+          密碼輸入預設為隱藏（投影不外洩），驗證通過後系統將記住您的教師登入狀態，之後可直接進入查看所有題目與即時成績。
+        </p>
+        <div class="pwd-input-wrap">
+          <input type="password" id="adminPwdInput" class="form-control" placeholder="請輸入教師管理密碼…" autocomplete="current-password" onkeydown="if(event.key==='Enter') submitTeacherLogin()">
+          <button type="button" id="btnTogglePwdVis" class="pwd-eye-btn" onclick="toggleAdminPwdVisibility()" title="顯示／隱藏密碼">
+            <i class="fa-solid fa-eye"></i>
+          </button>
+        </div>
+        <div id="adminLoginError" class="error-msg-box hidden" style="margin-bottom:0;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px;">
+          <button type="button" class="secondary-btn" onclick="closeAdminLoginModal()">取消</button>
+          <button type="button" class="primary-btn" onclick="submitTeacherLogin()"><i class="fa-solid fa-right-to-bracket"></i> 登入教師後台</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.5.0"></script>
-  <script src="sheets-app.js?v=1.5.0"></script>
+  <script src="sheets-data.js?v=1.6.0"></script>
+  <script src="sheets-app.js?v=1.6.0"></script>
 </body>
 </html>
