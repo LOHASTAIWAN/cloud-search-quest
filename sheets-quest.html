@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.7.0">
+  <link rel="stylesheet" href="sheets-style.css?v=1.8.0">
 </head>
 <body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
@@ -67,7 +67,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.7 | 2026-12-28 14:48
+          v1.8 | 2026-12-28 15:40
         </div>
       </div>
     </div>
@@ -145,8 +145,8 @@
             <strong id="lobbyAvgScore" class="stat-v">0 分</strong>
           </div>
           <div class="stat-pill">
-            <span class="stat-k">限時規則</span>
-            <strong class="stat-v">基礎 40s / 進階 60s</strong>
+            <span class="stat-k">限時與提示</span>
+            <strong class="stat-v">每題 50 秒（剩 25 秒開放提示・減半計分）</strong>
           </div>
           <div class="stat-pill stat-pill-warn">
             <span class="stat-k">測驗規則</span>
@@ -195,13 +195,13 @@
         <div id="progressBarFill" class="progress-bar-fill" style="width: 20%;"></div>
       </div>
 
-      <!-- 動態 40s / 60s 倒數計時條 -->
+      <!-- 50 秒倒數計時條（時間剩一半 25 秒解鎖提示） -->
       <div class="question-timer-bar-wrap">
         <div class="timer-info-row">
           <span id="timerDifficultyLabel" class="timer-label">
-            <i class="fa-solid fa-stopwatch"></i> 限時作答：40 秒
+            <i class="fa-solid fa-stopwatch"></i> 限時作答：50 秒（剩餘 25 秒開放提示）
           </span>
-          <span id="questionTimerText" class="timer-countdown">40s</span>
+          <span id="questionTimerText" class="timer-countdown">50s</span>
         </div>
         <div class="timer-progress-track">
           <div id="questionTimerBar" class="timer-progress-fill" style="width: 100%;"></div>
@@ -409,7 +409,7 @@
   </div>
 
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.7.0"></script>
-  <script src="sheets-app.js?v=1.7.0"></script>
+  <script src="sheets-data.js?v=1.8.0"></script>
+  <script src="sheets-app.js?v=1.8.0"></script>
 </body>
 </html>

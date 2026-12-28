@@ -6,6 +6,7 @@
 // ============================================================================
 
 const MAX_STAGE_ATTEMPTS = 1; // 嚴格單次測驗：每關只能測驗一次（雲端跨機同步鎖定）
+const DEFAULT_QUESTION_SECONDS = 50; // 每題預設 50 秒（剩一半 25 秒時解鎖提示答案）
 const STORAGE_KEY_RECORDS = 'SHEETMASTER_RECORDS_V1';
 const STORAGE_KEY_SESSION = 'SHEETMASTER_SESSION_V1';
 const STORAGE_KEY_TEACHER_AUTH = 'SHEETMASTER_TEACHER_AUTH_V1';
@@ -60,7 +61,9 @@ const appState = {
   // 計時器
   timerInterval: null,
   autoSkipInterval: null,
-  secondsLeft: 40
+  questionDuration: DEFAULT_QUESTION_SECONDS,
+  secondsLeft: DEFAULT_QUESTION_SECONDS,
+  hintUnlocked: false
 };
 
 // ============================================================================
@@ -822,40 +825,75 @@ window.confirmExitStage = function() {
 };
 
 // ============================================================================
-// 6. 倒數計時器（簡易 40 秒 / 難度高 60 秒）
+// 6. 倒數計時器（每題預設 50 秒；剩餘時間達一半 25 秒時解鎖提示答案）
 // ============================================================================
 function stopTimers() {
   if (appState.timerInterval) { clearInterval(appState.timerInterval); appState.timerInterval = null; }
   if (appState.autoSkipInterval) { clearInterval(appState.autoSkipInterval); appState.autoSkipInterval = null; }
 }
 
-function startTimer(durationSec, isHard) {
+function updateHintButtonLockState() {
+  const btn = document.getElementById('btnHint');
+  if (!btn) return;
+  const halfTime = Math.floor((appState.questionDuration || DEFAULT_QUESTION_SECONDS) / 2);
+  const left = appState.secondsLeft;
+
+  if (left > halfTime) {
+    const waitSec = left - halfTime;
+    btn.disabled = true;
+    btn.classList.add('hint-locked');
+    btn.classList.remove('hint-unlocked');
+    btn.innerHTML = `<i class="fa-solid fa-lock"></i> 還剩 ${waitSec} 秒解鎖提示答案（時間剩一半開放・答對得分減半）`;
+  } else {
+    const wasLocked = !appState.hintUnlocked;
+    appState.hintUnlocked = true;
+    btn.disabled = false;
+    btn.classList.remove('hint-locked');
+    btn.classList.add('hint-unlocked');
+    btn.innerHTML = `<i class="fa-solid fa-lightbulb"></i> 查看提示答案（已解鎖・使用後答對得分減半得 10 分）`;
+    if (wasLocked && !appState.isAnswered) {
+      sfx.tone(587.33, 0.09, 'sine', 0.07, 0);
+      sfx.tone(880, 0.12, 'sine', 0.07, 0.08);
+    }
+  }
+}
+
+function startTimer(durationSec = DEFAULT_QUESTION_SECONDS, isHard = false) {
   stopTimers();
-  appState.secondsLeft = durationSec;
+  const totalSec = durationSec || DEFAULT_QUESTION_SECONDS;
+  const halfTime = Math.floor(totalSec / 2);
+  appState.questionDuration = totalSec;
+  appState.secondsLeft = totalSec;
+  appState.hintUnlocked = false;
+
   const lbl = document.getElementById('timerDifficultyLabel');
   const txt = document.getElementById('questionTimerText');
   const bar = document.getElementById('questionTimerBar');
 
   lbl.innerHTML = isHard
-    ? `<i class="fa-solid fa-stopwatch"></i> <strong>進階實作題・限時 ${durationSec} 秒</strong>（逾時自動揭曉解答）`
-    : `<i class="fa-solid fa-stopwatch"></i> <strong>基礎核心題・限時 ${durationSec} 秒</strong>（逾時自動揭曉解答）`;
-  txt.textContent = `${durationSec}s`;
+    ? `<i class="fa-solid fa-stopwatch"></i> <strong>進階實作題・限時 ${totalSec} 秒</strong>（剩 ${halfTime} 秒開放提示・直接答對享愛心泡泡獎勵）`
+    : `<i class="fa-solid fa-stopwatch"></i> <strong>基礎核心題・限時 ${totalSec} 秒</strong>（剩 ${halfTime} 秒開放提示・直接答對享愛心泡泡獎勵）`;
+  txt.textContent = `${totalSec}s`;
   txt.className = 'timer-countdown';
   bar.style.width = '100%';
   bar.className = 'timer-progress-fill';
+
+  updateHintButtonLockState();
 
   appState.timerInterval = setInterval(() => {
     if (appState.isAnswered) { stopTimers(); return; }
     appState.secondsLeft--;
     const left = appState.secondsLeft;
-    const pct = Math.max(0, (left / durationSec) * 100);
+    const pct = Math.max(0, (left / totalSec) * 100);
     txt.textContent = `${left}s`;
     bar.style.width = `${pct}%`;
 
-    if (left <= 6) {
+    updateHintButtonLockState();
+
+    if (left <= 8) {
       txt.className = 'timer-countdown danger';
       bar.className = 'timer-progress-fill danger';
-    } else if (left <= 12) {
+    } else if (left <= 15) {
       txt.className = 'timer-countdown warning';
       bar.className = 'timer-progress-fill warning';
     }
@@ -934,15 +972,16 @@ function renderQuestion() {
 
   updateQuizHud();
 
+  const timeLimit = q.timeLimit || DEFAULT_QUESTION_SECONDS;
   const promptHtml = escapeHtml(q.prompt).replace(/\[BLANK\]/g, '<span class="cloze-blank">【 ？ 填空 】</span>');
   const container = document.getElementById('questionContainer');
   container.innerHTML = `
     <div class="question-tag-row">
       <span class="q-type-badge">${getTypeLabel(q.type)}</span>
       <span class="q-diff-badge ${isHard ? 'diff-hard' : 'diff-easy'}">
-        ${isHard ? '🔥 進階實作（60 秒）' : '⚡ 基礎核心（40 秒）'}
+        ${isHard ? `🔥 進階實作（${timeLimit} 秒）` : `⚡ 基礎核心（${timeLimit} 秒）`}
       </span>
-      <span style="font-size:0.78rem;color:var(--text-muted);margin-left:auto;">每題 20 分（看提示得 10 分）</span>
+      <span style="font-size:0.78rem;color:var(--text-muted);margin-left:auto;">無提示答對 +20 分🫧愛心泡泡獎勵｜剩一半時間可看提示（減半 +10 分）</span>
     </div>
     <div class="scenario-box">
       <div class="scenario-title">📌 課堂實作情境：</div>
@@ -967,23 +1006,35 @@ function renderQuestion() {
   else if (q.type === 'chart_lab') renderChartLabWidget(area, q);
 
   renderHintBar(q);
-  startTimer(q.timeLimit || (isHard ? 60 : 40), isHard);
+  startTimer(timeLimit, isHard);
 }
 
 function renderHintBar(q) {
   const slot = document.getElementById('hintBarSlot');
+  const totalSec = q.timeLimit || DEFAULT_QUESTION_SECONDS;
+  const halfTime = Math.floor(totalSec / 2);
   slot.innerHTML = `
     <div class="hint-action-bar">
-      <button id="btnHint" class="hint-btn"><i class="fa-solid fa-lightbulb"></i> 查看操作提示（本題答對減半得 10 分）</button>
-      <button id="btnGiveUp" class="give-up-btn hidden"><i class="fa-solid fa-forward"></i> 仍想不出來，直接看解答（0 分）</button>
+      <button id="btnHint" class="hint-btn hint-locked" disabled>
+        <i class="fa-solid fa-lock"></i> 還剩 ${totalSec - halfTime} 秒解鎖提示答案（時間剩一半開放・答對得分減半）
+      </button>
+      <button id="btnGiveUp" class="give-up-btn hidden"><i class="fa-solid fa-forward"></i> 仍想不出來，跳過本題（0 分）</button>
     </div>
   `;
   document.getElementById('btnHint').onclick = () => {
     if (appState.isAnswered) return;
+    if (appState.secondsLeft > halfTime) {
+      showToast(`🔒 需等作答時間剩一半（${halfTime} 秒）才可開啟提示答案喔！`);
+      return;
+    }
     sfx.click();
     appState.usedHint = true;
     const h = document.getElementById('hintArea');
-    h.innerHTML = `<strong>💡 操作提示：</strong>${escapeHtml(q.hint)}`;
+    h.innerHTML = `
+      <div><strong>💡 操作提示：</strong>${escapeHtml(q.hint)}</div>
+      <div style="margin-top:6px;"><strong>🔑 提示答案參考：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
+      <div style="margin-top:4px;font-size:0.8rem;opacity:0.9;">⚠️ 已開啟提示答案：依提示完成作答將以<strong>得分減半（+10 分）</strong>計分，不觸發無提示愛心泡泡獎勵。</div>
+    `;
     h.classList.remove('hidden');
     document.getElementById('btnGiveUp').classList.remove('hidden');
   };
@@ -1898,13 +1949,20 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
   const earned = isCorrect ? (appState.usedHint ? 10 : 20) : 0;
   if (isCorrect) {
     const isHard = q.difficulty === 'hard';
-    if (isHard) sfx.correctHard();
-    else sfx.correct();
     appState.combo++;
     if (appState.combo > appState.maxCombo) appState.maxCombo = appState.combo;
     appState.liveScore += earned;
-    // 通過每一題即刻觸發依難度分級之綵帶＋愛心＋鼓勵畫面！
-    triggerQuestionCelebration(q, earned, appState.combo);
+
+    if (!appState.usedHint) {
+      // 直接答對不看提示：專屬「🫧💖 愛心泡泡動畫＋綵帶鼓勵」獎勵！
+      if (isHard) sfx.correctHard();
+      else sfx.correct();
+      triggerQuestionCelebration(q, earned, appState.combo);
+    } else {
+      // 使用提示答對：得分減半 (+10 分)，給予清爽提示音，不觸發愛心泡泡專屬獎勵
+      sfx.tone(523.25, 0.1, 'triangle', 0.11, 0);
+      sfx.tone(659.25, 0.14, 'triangle', 0.11, 0.09);
+    }
   } else {
     sfx.wrong();
     appState.combo = 0;
@@ -1953,7 +2011,10 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
     fb.className = 'feedback-box success-feedback';
     fb.innerHTML = `
       <div class="feedback-header">
-        <span>🎉 操作完全正確！+${earned} 分 ${appState.usedHint ? '<small>(使用提示減半)</small>' : ''}</span>
+        <span>${appState.usedHint
+          ? `✅ 參考提示完成！+${earned} 分 <small>(提示得分減半)</small>`
+          : `🫧💖 無提示直接答對！+${earned} 分（獲得愛心泡泡獎勵！）`
+        }</span>
         ${appState.combo >= 2 ? `<span style="color:#fbbf24;">🔥 連擊 x${appState.combo}！</span>` : ''}
       </div>
       <div class="explanation-content"><strong>【實戰解析】：</strong>${escapeHtml(q.explanation)}</div>
@@ -2381,7 +2442,7 @@ window.renderAdminQuestionBank = function() {
       <div class="qbank-card-head">
         <span class="stage-badge">第 ${st.stageNum} 關・Q${qIdx + 1} (${q.id})</span>
         <span class="q-type-badge">${getTypeLabel(q.type)}</span>
-        <span class="q-diff-badge ${q.difficulty === 'hard' ? 'diff-hard' : 'diff-easy'}">${q.difficulty === 'hard' ? '進階 60s' : '基礎 40s'}</span>
+        <span class="q-diff-badge ${q.difficulty === 'hard' ? 'diff-hard' : 'diff-easy'}">${q.difficulty === 'hard' ? '進階 50s' : '基礎 50s'}</span>
         <span style="color:var(--text-muted);margin-left:auto;">${escapeHtml(st.title)}</span>
       </div>
       <div style="font-size:0.84rem;color:var(--text-muted);"><strong>情境：</strong>${escapeHtml(q.scenario)}</div>
@@ -2810,15 +2871,141 @@ function triggerQuestionCelebration(q, earnedPts, combo) {
   showCelebrationCard({
     tierClass: isHard ? 'celebrate-hard' : 'celebrate-easy',
     pillText: isHard
-      ? `🔥 進階難題挑戰成功！+${earnedPts} 分${comboTxt}`
-      : `✨ 基礎核心通關！+${earnedPts} 分${comboTxt}`,
+      ? `🫧💖 無提示進階直破！愛心泡泡獎勵 +${earnedPts} 分${comboTxt}`
+      : `🫧💖 無提示直接答對！愛心泡泡獎勵 +${earnedPts} 分${comboTxt}`,
     emoji: pick.emoji,
     headline: pick.headline,
     sub: pick.sub,
-    heartCount: isHard ? 12 : 6
+    heartCount: isHard ? 14 : 8
   });
 
-  launchCelebrationParticles(isHard ? 'hard' : 'easy');
+  launchHeartBubbleReward(isHard ? 'hard' : 'easy');
+}
+
+function drawHeartBubble(ctx, r, color) {
+  // 1. 透明夢幻光澤泡泡外圈
+  const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.35, r * 0.1, 0, 0, r);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+  grad.addColorStop(0.45, 'rgba(255, 240, 248, 0.32)');
+  grad.addColorStop(0.85, color + '55');
+  grad.addColorStop(1, color + 'bb');
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+  ctx.stroke();
+
+  // 2. 泡泡高光亮點
+  ctx.beginPath();
+  ctx.ellipse(-r * 0.36, -r * 0.36, r * 0.22, r * 0.12, -Math.PI / 4, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.fill();
+
+  // 3. 泡泡中央的發光愛心
+  ctx.fillStyle = color;
+  ctx.save();
+  ctx.translate(0, -r * 0.28);
+  drawHeartShape(ctx, r * 0.72);
+  ctx.restore();
+}
+
+function launchHeartBubbleReward(tier = 'easy') {
+  const canvas = document.getElementById('confettiCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+
+  const isHard = tier === 'hard';
+  const bubbleCount = isHard ? 38 : 24;
+  const ribbonCount = isHard ? 60 : 32;
+  const heartPalette = ['#f43f5e', '#ec4899', '#fb7185', '#f472b6', '#ff6b9d', '#e879f9'];
+  const ribbonPalette = ['#34d399', '#38bdf8', '#fbbf24', '#f472b6', '#a78bfa', '#fb7185'];
+
+  const items = [];
+  // 由畫面下方夢幻飄升的「愛心泡泡」
+  for (let i = 0; i < bubbleCount; i++) {
+    items.push({
+      kind: 'bubble',
+      x: canvas.width * (0.06 + Math.random() * 0.88),
+      y: canvas.height + 20 + Math.random() * 220,
+      vx: (Math.random() - 0.5) * 1.1,
+      vy: -(2.6 + Math.random() * 3.4),
+      radius: 16 + Math.random() * (isHard ? 18 : 13),
+      wave: Math.random() * Math.PI * 2,
+      waveAmp: 0.9 + Math.random() * 1.4,
+      color: heartPalette[i % heartPalette.length],
+      alpha: 0.96
+    });
+  }
+  // 搭配上方飄落的綵帶與星芒
+  for (let i = 0; i < ribbonCount; i++) {
+    items.push({
+      kind: i % 3 === 0 ? 'star' : 'ribbon',
+      x: canvas.width * Math.random(),
+      y: -20 - Math.random() * 160,
+      vx: (Math.random() - 0.5) * 3.2,
+      vy: 2.4 + Math.random() * 3.8,
+      size: 8 + Math.random() * 8,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.18,
+      wave: Math.random() * Math.PI * 2,
+      color: ribbonPalette[i % ribbonPalette.length],
+      alpha: 1
+    });
+  }
+
+  function step() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    let alive = false;
+    items.forEach(p => {
+      p.wave += 0.1;
+      if (p.kind === 'bubble') {
+        p.x += p.vx + Math.sin(p.wave) * p.waveAmp;
+        p.y += p.vy;
+        if (p.y < canvas.height * 0.25) p.alpha -= 0.018;
+        if (p.alpha > 0 && p.y > -60) {
+          alive = true;
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, p.alpha);
+          ctx.translate(p.x, p.y);
+          drawHeartBubble(ctx, p.radius, p.color);
+          ctx.restore();
+        }
+      } else {
+        p.x += p.vx + Math.sin(p.wave) * 0.7;
+        p.y += p.vy;
+        p.vy += 0.05;
+        p.rot += p.vrot;
+        if (p.y > canvas.height * 0.72) p.alpha -= 0.024;
+        if (p.alpha > 0 && p.y < canvas.height + 30) {
+          alive = true;
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, p.alpha);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle = p.color;
+          if (p.kind === 'star') {
+            drawStarShape(ctx, p.size * 0.7);
+          } else {
+            ctx.beginPath();
+            ctx.moveTo(-p.size, -3);
+            ctx.quadraticCurveTo(0, -3 + Math.sin(p.wave) * 6, p.size, -3);
+            ctx.lineTo(p.size, 3);
+            ctx.quadraticCurveTo(0, 3 + Math.sin(p.wave) * 6, -p.size, 3);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+    });
+    if (alive) requestAnimationFrame(step);
+    else ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  requestAnimationFrame(step);
 }
 
 function triggerStageCelebration(stage, score) {
