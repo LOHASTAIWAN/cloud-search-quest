@@ -863,10 +863,9 @@ function isCellInRange(c, r, rangeStr) {
 }
 
 function getCellDisplayValue(c, r, opts = {}) {
-  const isTen = opts.sheetDataset === 'ten';
-  const gb = isTen ? CLASS_GRADEBOOK_10 : CLASS_GRADEBOOK;
-  const lastStudentRow = isTen ? 11 : 16;
-  const avgRow = isTen ? 12 : 17;
+  const gb = CLASS_GRADEBOOK;
+  const lastStudentRow = 11;
+  const avgRow = 12;
 
   if (r === 1) return gb.headers[c];
   if (r >= 2 && r <= lastStudentRow) {
@@ -882,19 +881,17 @@ function getCellDisplayValue(c, r, opts = {}) {
     if (c === 1) return stu.name;
     if (c >= 2 && c <= 6) return stu.scores[c - 2];
     if (c === 7) return opts.showSums ? stu.sum : (opts.onlyH2 && r === 2 ? stu.sum : '');
-    if (c === 8) return opts.showAvgs ? (opts.rawDecimals ? (stu.sum / 5).toString() : stu.avg.toFixed(1)) : '';
+    if (c === 8) return opts.showAvgs ? (opts.rawDecimals ? (stu.sum / 5).toFixed(4) : stu.avg.toFixed(1)) : '';
     if (c === 9) return opts.showRanks ? stu.rank : (opts.onlyJ2 && r === 2 ? stu.rank : '');
   }
   if (r === avgRow) {
     if (c === 0) return '';
     if (c === 1) return '平均';
-    const avgVals = isTen
-      ? [77.3, 74.5, 57.9, 87.9, 73.9, 371.5, 74.3]
-      : [74.0667, 74.0667, 59.0667, 84.4667, 73.7333, 365.4, 73.08];
+    const avgVals = [77.3, 74.5, 58.7, 85.9, 73.9, 370.3, 74.06];
     if (c >= 2 && c <= 8) {
-      if (opts.onlyC17 && c === 2) return '74.1';
-      if (!opts.showAvgs && !opts.showRow17) return '';
-      if (opts.hideI17 && c === 8) return '';
+      if (opts.onlyC12 && c === 2) return '77.3';
+      if (!opts.showAvgs && !opts.showRow12) return '';
+      if (opts.hideI12 && c === 8) return '';
       return opts.rawDecimals ? avgVals[c - 2].toFixed(4) : avgVals[c - 2].toFixed(1);
     }
     return '';
@@ -904,7 +901,7 @@ function getCellDisplayValue(c, r, opts = {}) {
 
 function renderSheetClickWidget(area, q) {
   const cfg = q.config;
-  const maxRows = cfg.previewRows || 17;
+  const maxRows = cfg.previewRows || 12;
   const mode = cfg.mode;
 
   // 互動沙盒內部狀態
@@ -967,12 +964,10 @@ function renderSheetClickWidget(area, q) {
       ? '請點擊上方 Google 試算表工具列中正確的功能按鈕'
       : '請直接點擊正確的儲存格';
 
-    // 決定表格顯示資料
-    const isTen = cfg.sheetDataset === 'ten';
-    const avgRowNum = isTen ? 12 : 17;
-    const lastStuRow = isTen ? 11 : 16;
+    // 決定表格顯示資料（統一 A1:J12 官方學生成績表）
+    const avgRowNum = 12;
+    const lastStuRow = 11;
     const viewOpts = {
-      sheetDataset: cfg.sheetDataset || 'fifteen',
       showSums: !!cfg.showSums,
       showAvgs: !!cfg.showAvgs,
       showRanks: !!cfg.showRanks,
@@ -981,8 +976,8 @@ function renderSheetClickWidget(area, q) {
       blankSeatsAfter3: (cfg.fillType === 'seat_numbers' && !local.autofilled),
       onlyH2: (cfg.fillType === 'sum_formula' && !local.autofilled),
       onlyJ2: (cfg.fillType === 'rank_formula' && !local.autofilled),
-      onlyC17: (cfg.fillType === 'subject_avg' && !local.autofilled),
-      showRow17: (cfg.fillType === 'subject_avg' && local.autofilled) || !!cfg.showAvgs
+      onlyC12: (cfg.fillType === 'subject_avg' && !local.autofilled),
+      showRow12: (cfg.fillType === 'subject_avg' && local.autofilled) || !!cfg.showAvgs
     };
     if (cfg.fillType === 'sum_formula' && local.autofilled) viewOpts.showSums = true;
     if (cfg.fillType === 'rank_formula' && local.autofilled) viewOpts.showRanks = true;
@@ -996,7 +991,7 @@ function renderSheetClickWidget(area, q) {
 
     let rowsHtml = '';
     for (let r = 1; r <= maxRows; r++) {
-      // 如果預覽 17 列且沒有指定完整，還是完整渲染 1~17 讓座標完全真實
+      // 完整渲染 1~12 列讓座標與官方《學生成績表》完全一致
       const trCls = (r === 1 && local.frozenRow1) ? 'frozen-row' : '';
       let tds = `<td class="row-num">${r}</td>`;
       for (let c = 0; c < 10; c++) {
@@ -1219,9 +1214,8 @@ function renderSheetClickWidget(area, q) {
 
 function renderSheetFormulaWidget(area, q) {
   const cfg = q.config;
-  const isTen = cfg.sheetDataset === 'ten';
-  const avgRowNum = isTen ? 12 : 17;
-  const maxRows = cfg.previewRows || (isTen ? 12 : 8);
+  const avgRowNum = 12;
+  const maxRows = cfg.previewRows || 12;
   const targetCoord = cfg.targetCell;
   const boxLabel = cfg.displayCellLabel || targetCoord;
 
@@ -1235,11 +1229,10 @@ function renderSheetFormulaWidget(area, q) {
       const coord = `${idxToCol(c)}${r}`;
       const isTarget = coord === targetCoord;
       const cellVal = getCellDisplayValue(c, r, {
-        sheetDataset: cfg.sheetDataset || 'fifteen',
         showSums: !!cfg.showSums,
         showAvgs: !!cfg.showAvgs,
         showRanks: !!cfg.showRanks,
-        hideI17: targetCoord === 'I17'
+        hideI12: targetCoord === 'I12'
       });
       // 跨分頁公式題保留主表原始數值供學生參考，同時標亮對應參考儲存格
       let val = (isTarget && !cfg.displayCellLabel) ? '❓輸入公式' : cellVal;
@@ -1265,7 +1258,7 @@ function renderSheetFormulaWidget(area, q) {
       <div class="gs-namebox">${escapeHtml(boxLabel)}</div>
       <span class="gs-fx-label">fx</span>
       <input type="text" id="gsFormulaInput" class="gs-fx-input" placeholder="請輸入公式，例如 =SUM(C2:G2)..." autocomplete="off" />
-      ${cfg.f4Helper ? `<button type="button" id="btnF4Lock" class="gs-f4-btn" title="自動將 H2:H16 加上 $ 絕對參照">🔑 按 F4 鎖定 ($)</button>` : ''}
+      ${cfg.f4Helper ? `<button type="button" id="btnF4Lock" class="gs-f4-btn" title="自動將 H2:H11 加上 $ 絕對參照">🔑 按 F4 鎖定 ($)</button>` : ''}
       <button type="button" id="btnSubmitFormula" class="primary-btn" style="padding:7px 14px;font-size:0.85rem;">Enter 套用</button>
     </div>
     ${snippetHtml}
@@ -1273,7 +1266,7 @@ function renderSheetFormulaWidget(area, q) {
       <table class="gs-table">
         <thead>
           <tr>
-            <th class="row-num">${isTen ? '表' : ''}</th>
+            <th class="row-num"></th>
             ${CLASS_GRADEBOOK.colLetters.map(l => `<th>${l}</th>`).join('')}
           </tr>
         </thead>
@@ -1312,15 +1305,15 @@ function renderSheetFormulaWidget(area, q) {
 
   function applyF4Shortcut() {
     let val = input.value;
-    if (/H2:H16/i.test(val) && !/\$H\$2:\$H\$16/i.test(val)) {
-      input.value = val.replace(/H2:H16/gi, '$H$2:$H$16');
+    if (/H2:H11/i.test(val) && !/\$H\$2:\$H\$11/i.test(val)) {
+      input.value = val.replace(/H2:H11/gi, '$H$2:$H$11');
       sfx.click();
-      showToast('🔑 已觸發 F4 鎖定：H2:H16 ➔ $H$2:$H$16');
+      showToast('🔑 已觸發 F4 鎖定：H2:H11 ➔ $H$2:$H$11');
     } else if (!val) {
-      input.value = '=RANK(H2, $H$2:$H$16)';
+      input.value = '=RANK(H2, $H$2:$H$11)';
       sfx.click();
     } else {
-      showToast('請先在公式中輸入 H2:H16，再按 F4 鎖定範圍！');
+      showToast('請先在公式中輸入 H2:H11，再按 F4 鎖定範圍！');
     }
     input.focus();
   }
@@ -1589,11 +1582,11 @@ function renderChartLabWidget(area, q) {
     const W = 420, H = 220;
     if (lab.chartType === 'column') {
       const items = [
-        { k: '國文', v: 74.1, c: '#3b82f6' },
-        { k: '英文', v: 74.1, c: '#0ea5e9' },
-        { k: '數學', v: 59.1, c: '#f43f5e' },
-        { k: '社會', v: 84.5, c: '#10b981' },
-        { k: '自然', v: 73.7, c: '#8b5cf6' }
+        { k: '國文', v: 77.3, c: '#3b82f6' },
+        { k: '英文', v: 74.5, c: '#0ea5e9' },
+        { k: '數學', v: 58.7, c: '#f43f5e' },
+        { k: '社會', v: 85.9, c: '#10b981' },
+        { k: '自然', v: 73.9, c: '#8b5cf6' }
       ];
       const bars = items.map((it, i) => {
         const bw = 44, x = 48 + i * 72;
@@ -1614,12 +1607,12 @@ function renderChartLabWidget(area, q) {
 
     if (lab.chartType === 'bar') {
       const items = [
-        { k: '王八', v: 399, c: '#10b981' },
-        { k: '林九', v: 396, c: '#14b8a6' },
-        { k: '孫三', v: 388, c: '#0ea5e9' },
-        { k: '錢二', v: 385, c: '#3b82f6' },
-        { k: '郭甲', v: 378, c: '#6366f1' },
-        { k: '陳乙', v: 319, c: '#f43f5e' }
+        { k: '佩蓉', v: 399, c: '#10b981' },
+        { k: '承恩', v: 396, c: '#14b8a6' },
+        { k: '雅婷', v: 388, c: '#0ea5e9' },
+        { k: '亭安', v: 385, c: '#3b82f6' },
+        { k: '冠宇', v: 367, c: '#6366f1' },
+        { k: '俊豪', v: 330, c: '#f43f5e' }
       ];
       const bars = items.map((it, i) => {
         const y = 34 + i * 28;
@@ -1639,9 +1632,9 @@ function renderChartLabWidget(area, q) {
     if (lab.chartType === 'line') {
       const subs = ['國文', '英文', '數學', '社會', '自然'];
       const series = [
-        { name: '王八', color: '#10b981', vals: [94, 81, 65, 80, 79] },
-        { name: '林九', color: '#3b82f6', vals: [86, 79, 63, 88, 80] },
-        { name: '孫三', color: '#f59e0b', vals: [81, 84, 62, 85, 76] }
+        { name: '佩蓉', color: '#10b981', vals: [94, 81, 65, 80, 79] },
+        { name: '承恩', color: '#3b82f6', vals: [86, 79, 63, 88, 80] },
+        { name: '雅婷', color: '#f59e0b', vals: [81, 84, 62, 85, 76] }
       ];
       const xs = [60, 140, 220, 300, 380];
       const mapY = v => 185 - ((v - 40) / 65) * 140;
@@ -1654,7 +1647,7 @@ function renderChartLabWidget(area, q) {
         return `<polyline fill="none" stroke="${s.color}" stroke-width="2.5" points="${pts}" />${dots}`;
       }).join('');
       return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="220">
-        <text x="${W/2}" y="18" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">前 3 名五科折線圖（綠:王八 藍:林九 橘:孫三）</text>
+        <text x="${W/2}" y="18" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">前 3 名五科折線圖（綠:佩蓉 藍:承恩 橘:雅婷）</text>
         <line x1="36" y1="185" x2="400" y2="185" stroke="#94a3b8"/>
         ${subs.map((s, i) => `<text x="${xs[i]}" y="204" text-anchor="middle" font-size="12" fill="#334155">${s}</text>`).join('')}
         ${lines}
@@ -1915,93 +1908,45 @@ window.retrySubmitLastScore = async function() {
 };
 
 // ============================================================================
-// 14. 班級成績單 A1:J17 驗收對照彈窗 + 憑證複製 + 教師後台
+// 14. 官方《學生成績表》A1:J12 驗收對照彈窗 + 憑證複製 + 教師後台
 // ============================================================================
 function renderReferenceSheetModalContent() {
-  // 1. 基礎 15 人班級成績單 (A1:J17)
   const host = document.getElementById('referenceSheetContainer');
-  if (host) {
-    const gb = CLASS_GRADEBOOK;
-    let body = `<tr><td class="row-num">1</td>${gb.headers.map(h => `<td class="header-row-cell">${h}</td>`).join('')}</tr>`;
-    gb.students.forEach(s => {
-      const scoreTds = s.scores.map(sc => `<td class="${sc < 60 ? 'fail-highlight' : ''}">${sc}</td>`).join('');
-      body += `<tr>
-        <td class="row-num">${s.row}</td>
-        <td>${s.seat}</td><td><strong>${s.name}</strong></td>
-        ${scoreTds}
-        <td style="font-weight:800;color:#0369a1;">${s.sum}</td>
-        <td>${s.avg.toFixed(1)}</td>
-        <td style="font-weight:800;color:${s.rank <= 3 ? '#059669' : '#334155'};">${s.rank}</td>
-      </tr>`;
-    });
-    const av = gb.subjectAverages;
+  if (!host) return;
+  const gb = CLASS_GRADEBOOK;
+  let body = `<tr><td class="row-num">1</td>${gb.headers.map(h => `<td class="header-row-cell">${h}</td>`).join('')}</tr>`;
+  gb.students.forEach(s => {
+    const scoreTds = s.scores.map(sc => `<td class="${sc < 60 ? 'fail-highlight' : ''}">${sc}</td>`).join('');
     body += `<tr>
-      <td class="row-num">17</td>
-      <td class="avg-row-cell"></td><td class="avg-row-cell">平均</td>
-      <td class="avg-row-cell">${av.chinese}</td>
-      <td class="avg-row-cell">${av.english}</td>
-      <td class="avg-row-cell fail-highlight">${av.math}</td>
-      <td class="avg-row-cell">${av.social}</td>
-      <td class="avg-row-cell">${av.science}</td>
-      <td class="avg-row-cell">${av.sumAvg}</td>
-      <td class="avg-row-cell">${av.allAvg}</td>
-      <td class="avg-row-cell">-</td>
+      <td class="row-num">${s.row}</td>
+      <td>${s.seat}</td><td><strong>${s.name}</strong></td>
+      ${scoreTds}
+      <td style="font-weight:800;color:#0369a1;">${s.sum}</td>
+      <td>${s.avg.toFixed(1)} <small style="color:#64748b">(${s.avgInt})</small></td>
+      <td style="font-weight:800;color:${s.rank <= 3 ? '#059669' : '#334155'};">${s.rank}</td>
     </tr>`;
-    host.innerHTML = `<table class="gs-table all-borders">
-      <thead><tr><th class="row-num"></th>${gb.colLetters.map(l => `<th>${l}</th>`).join('')}</tr></thead>
-      <tbody>${body}</tbody>
-    </table>`;
-  }
-
-  // 2. 一年甲班 10 人「學生成績表」(A1:J12)
-  const host10 = document.getElementById('referenceSheetContainer10');
-  if (host10 && typeof CLASS_GRADEBOOK_10 !== 'undefined') {
-    const gb10 = CLASS_GRADEBOOK_10;
-    let body10 = `<tr><td class="row-num">1</td>${gb10.headers.map(h => `<td class="header-row-cell">${h}</td>`).join('')}</tr>`;
-    gb10.students.forEach(s => {
-      const scoreTds = s.scores.map(sc => `<td class="${sc < 60 ? 'fail-highlight' : ''}">${sc}</td>`).join('');
-      body10 += `<tr>
-        <td class="row-num">${s.row}</td>
-        <td>${s.seat}</td><td><strong>${s.name}</strong></td>
-        ${scoreTds}
-        <td style="font-weight:800;color:#0369a1;">${s.sum}</td>
-        <td>${s.avg.toFixed(1)} <small style="color:#64748b">(${s.avgInt})</small></td>
-        <td style="font-weight:800;color:${s.rank <= 3 ? '#059669' : '#334155'};">${s.rank}</td>
-      </tr>`;
-    });
-    const av10 = gb10.subjectAverages;
-    body10 += `<tr>
-      <td class="row-num">12</td>
-      <td class="avg-row-cell"></td><td class="avg-row-cell">平均</td>
-      <td class="avg-row-cell">${av10.chinese}</td>
-      <td class="avg-row-cell">${av10.english}</td>
-      <td class="avg-row-cell fail-highlight">${av10.math}</td>
-      <td class="avg-row-cell">${av10.social}</td>
-      <td class="avg-row-cell">${av10.science}</td>
-      <td class="avg-row-cell">${av10.sumAvg}</td>
-      <td class="avg-row-cell">${av10.allAvg}</td>
-      <td class="avg-row-cell">-</td>
-    </tr>`;
-    host10.innerHTML = `<table class="gs-table all-borders">
-      <thead><tr><th class="row-num"></th>${gb10.colLetters.map(l => `<th>${l}</th>`).join('')}</tr></thead>
-      <tbody>${body10}</tbody>
-    </table>`;
-  }
+  });
+  const av = gb.subjectAverages;
+  body += `<tr>
+    <td class="row-num">12</td>
+    <td class="avg-row-cell"></td><td class="avg-row-cell">平均</td>
+    <td class="avg-row-cell">${av.chinese}</td>
+    <td class="avg-row-cell">${av.english}</td>
+    <td class="avg-row-cell fail-highlight">${av.math}</td>
+    <td class="avg-row-cell">${av.social}</td>
+    <td class="avg-row-cell">${av.science}</td>
+    <td class="avg-row-cell">${av.sumAvg}</td>
+    <td class="avg-row-cell">${av.allAvg}</td>
+    <td class="avg-row-cell">-</td>
+  </tr>`;
+  host.innerHTML = `<table class="gs-table all-borders">
+    <thead><tr><th class="row-num"></th>${gb.colLetters.map(l => `<th>${l}</th>`).join('')}</tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
 }
-
-window.switchRefTab = function(which) {
-  sfx.click();
-  document.getElementById('refTab15').classList.toggle('active', which === '15');
-  document.getElementById('refTab10').classList.toggle('active', which === '10');
-  document.getElementById('refPanel15').classList.toggle('hidden', which !== '15');
-  document.getElementById('refPanel10').classList.toggle('hidden', which !== '10');
-};
 
 window.openReferenceModal = function() {
   sfx.click();
-  // 若目前在第 16~20 關，自動切換到一年甲班主表對照頁！
-  const inCrossSheetStage = !document.getElementById('quizScreen').classList.contains('hidden') && appState.activeStageIdx >= 15;
-  switchRefTab(inCrossSheetStage ? '10' : '15');
   document.getElementById('referenceModal').classList.remove('hidden');
 };
 window.closeReferenceModal = function() {
