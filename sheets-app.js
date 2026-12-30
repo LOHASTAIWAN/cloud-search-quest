@@ -5,9 +5,11 @@
 // 擬真 Google Sheets 實作沙盒、公式列 + F4 鎖定、拖曳配對、步驟排序、SVG 圖表實驗室
 // ============================================================================
 
-const MAX_STAGE_ATTEMPTS = 1; // 嚴格單次測驗：每關只能測驗一次（雲端跨機同步鎖定）
-const MAX_STAGE_RETRIES = 2;  // 每關 5 題共用最高 2 次單題重測額度（重測答對得一半 10 分）
-const DEFAULT_QUESTION_SECONDS = 50; // 每題預設 50 秒（剩一半 25 秒時解鎖提示答案）
+const MAX_STAGE_ATTEMPTS = 2; // 所有測驗者每關可測驗＋重測共 2 次（原始分數不變，取最高分）
+const DEFAULT_QUESTION_SECONDS = 60; // 每題倒數 60 秒（免費小提示隨時看；剩一半 30 秒開放看參考解答、答對減半）
+const QUESTION_BASE_SCORE = 33; // 每關 3 題基本題，每題 33 分，3 題無看解答全對自動補滿 100 分（33+33+34）
+const QUESTION_HALF_SCORE = 17; // 看參考解答後答對得分減半（33 ÷ 2 四捨五入 = 17 分）
+const STAGE_PASS_SCORE = 66; // 單關達 66 分（答對 2 題以上）即過關；初階 8 關全達 66 分自動解鎖進階 12 關
 const STORAGE_KEY_RECORDS = 'SHEETMASTER_RECORDS_V1';
 const STORAGE_KEY_SESSION = 'SHEETMASTER_SESSION_V1';
 const STORAGE_KEY_TEACHER_AUTH = 'SHEETMASTER_TEACHER_AUTH_V1';
@@ -54,10 +56,8 @@ const appState = {
   combo: 0,
   maxCombo: 0,
   isAnswered: false,
+  usedFreeHint: false,
   usedHint: false,
-  isRetryAttempt: false,
-  stageRetriesLeft: MAX_STAGE_RETRIES,
-  pendingFailSummary: '',
   stageStartTime: 0,
   stageResults: [],
   currentAttemptNum: 1,
@@ -701,62 +701,157 @@ window.logoutStudent = function() {
 };
 
 // ============================================================================
-// 4. 15 關任務大廳渲染（含每關最多 2 次機會檢核）
+// 4. 20 關初進階分流任務大廳渲染（初階 8 關達 66 分解鎖進階 12 關・每關可測 2 次）
 // ============================================================================
+function getTierProgress(rec, isTeacherDemo = false) {
+  const basicIds = (typeof BASIC_STAGE_IDS !== 'undefined')
+    ? BASIC_STAGE_IDS
+    : ['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S09'];
+  let basicPassed = 0;
+  basicIds.forEach(id => {
+    const d = rec?.stages?.[id];
+    if (d && d.bestScore !== null && d.bestScore !== undefined && Number(d.bestScore) >= STAGE_PASS_SCORE) {
+      basicPassed++;
+    }
+  });
+  return {
+    basicTotal: basicIds.length,
+    basicPassed,
+    basicRemaining: Math.max(0, basicIds.length - basicPassed),
+    isAdvancedUnlocked: isTeacherDemo || basicPassed >= basicIds.length
+  };
+}
+
+function buildStageCardEl(stage, idx, rec, isTeacherDemo, isLockedAdvanced, basicRemaining) {
+  const st = rec.stages[stage.stageId] || { attempts: 0, bestScore: null, lastScore: null, history: [] };
+  const remaining = isTeacherDemo ? 99 : Math.max(0, MAX_STAGE_ATTEMPTS - (st.attempts || 0));
+  const exhausted = !isTeacherDemo && remaining <= 0;
+  const passed = st.bestScore !== null && st.bestScore !== undefined && Number(st.bestScore) >= STAGE_PASS_SCORE;
+  const totalStages = SHEETS_STAGES.length;
+
+  let chanceCls = 'chance-2';
+  let chanceText = '';
+  if (isTeacherDemo) {
+    chanceCls = 'chance-2';
+    chanceText = '教師模式（不限次數）';
+  } else if (isLockedAdvanced) {
+    chanceCls = 'chance-0';
+    chanceText = `🔒 尚缺 ${basicRemaining} 關初階`;
+  } else if (remaining === 2) {
+    chanceCls = 'chance-2';
+    chanceText = '尚餘 2 次機會（含重測 1 次）';
+  } else if (remaining === 1) {
+    chanceCls = 'chance-1';
+    chanceText = '可免費重測 1 次（原分不變）';
+  } else {
+    chanceCls = 'chance-0';
+    chanceText = '已完成 2 次測驗';
+  }
+
+  const scoreText = (st.bestScore !== null && st.bestScore !== undefined)
+    ? `${st.bestScore} 分${passed ? ' ✅' : ''}`
+    : (st.attempts > 0 ? '0 分' : '尚未測驗');
+
+  const btnDisabled = isLockedAdvanced || exhausted;
+  let btnHtml = '';
+  if (isTeacherDemo) {
+    btnHtml = '<i class="fa-solid fa-play"></i> 教師示範測驗（不限次數・3 題基本題）';
+  } else if (isLockedAdvanced) {
+    btnHtml = `<i class="fa-solid fa-lock"></i> 初階 8 關全達 ${STAGE_PASS_SCORE} 分解鎖`;
+  } else if (exhausted) {
+    btnHtml = '<i class="fa-solid fa-check-double"></i> 本關 2 次機會已用畢（已鎖定最高分）';
+  } else if (st.attempts === 1) {
+    btnHtml = '<i class="fa-solid fa-rotate-right"></i> 重測一次（原始分數不變・取最高分）';
+  } else {
+    btnHtml = '<i class="fa-solid fa-play"></i> 開始測驗（3 題基本題・每題 60 秒）';
+  }
+
+  const card = document.createElement('div');
+  card.className = `stage-card ${isLockedAdvanced ? 'tier-locked' : ''} ${exhausted ? 'exhausted' : ''}`;
+  card.innerHTML = `
+    <div class="stage-card-top">
+      <span class="stage-badge">第 ${stage.stageNum} / ${totalStages} 關</span>
+      <span class="stage-skill-tag">${escapeHtml(stage.skillRef)}</span>
+    </div>
+    <div class="stage-title-row">
+      <div class="stage-icon-box"><i class="fa-solid ${stage.icon}"></i></div>
+      <h3 class="stage-title">${escapeHtml(stage.title)}</h3>
+    </div>
+    <p class="stage-desc">${escapeHtml(stage.subtitle)}</p>
+    <div class="stage-meta-row">
+      <span>${isTeacherDemo ? '示範最高分' : '最高成績'}：<strong style="color:var(--emerald-glow);">${scoreText}</strong></span>
+      <span class="chance-badge ${chanceCls}">${chanceText}</span>
+    </div>
+    <button class="start-stage-btn" ${btnDisabled ? 'disabled' : ''} onclick="startStage(${idx})">
+      ${btnHtml}
+    </button>
+  `;
+  return card;
+}
+
 function renderLobby() {
-  const grid = document.getElementById('stagesGrid');
-  if (!grid || !appState.currentStudent) return;
+  const basicGrid = document.getElementById('basicStagesGrid');
+  const advGrid = document.getElementById('advancedStagesGrid');
+  if (!basicGrid || !advGrid || !appState.currentStudent) return;
+
   const rec = getStudentRecord(appState.currentStudent);
+  const isTeacherDemo = !!appState.currentStudent.isTeacherDemo;
+  const tierInfo = getTierProgress(rec, isTeacherDemo);
 
   let clearedCount = 0;
   let totalScoreSum = 0;
   let attemptedStages = 0;
-
   const totalStages = SHEETS_STAGES.length;
-  const isTeacherDemo = !!appState.currentStudent.isTeacherDemo;
-  grid.innerHTML = '';
+
+  basicGrid.innerHTML = '';
+  advGrid.innerHTML = '';
+
   SHEETS_STAGES.forEach((stage, idx) => {
     const st = rec.stages[stage.stageId] || { attempts: 0, bestScore: null, lastScore: null, history: [] };
-    const remaining = isTeacherDemo ? 99 : Math.max(0, MAX_STAGE_ATTEMPTS - st.attempts);
-    const exhausted = !isTeacherDemo && remaining <= 0;
-
-    if (st.bestScore !== null && st.bestScore >= 60) clearedCount++;
-    if (st.bestScore !== null) {
-      totalScoreSum += st.bestScore;
+    if (st.bestScore !== null && st.bestScore !== undefined) {
+      if (Number(st.bestScore) >= STAGE_PASS_SCORE) clearedCount++;
+      totalScoreSum += Number(st.bestScore);
       attemptedStages++;
     }
 
-    const chanceCls = isTeacherDemo ? 'chance-2' : (remaining > 0 ? 'chance-2' : 'chance-0');
-    const chanceText = isTeacherDemo ? '教師模式（不限次數）' : (remaining > 0 ? '尚未測驗（限 1 次）' : '已測驗完成（鎖定）');
-    const scoreText = st.bestScore !== null ? `${st.bestScore} 分` : (exhausted ? '0 分（中途離開）' : '尚未測驗');
-
-    const card = document.createElement('div');
-    card.className = `stage-card ${exhausted ? 'exhausted' : ''}`;
-    card.innerHTML = `
-      <div class="stage-card-top">
-        <span class="stage-badge">第 ${stage.stageNum} / ${totalStages} 關</span>
-        <span class="stage-skill-tag">${escapeHtml(stage.skillRef)}</span>
-      </div>
-      <div class="stage-title-row">
-        <div class="stage-icon-box"><i class="fa-solid ${stage.icon}"></i></div>
-        <h3 class="stage-title">${escapeHtml(stage.title)}</h3>
-      </div>
-      <p class="stage-desc">${escapeHtml(stage.subtitle)}</p>
-      <div class="stage-meta-row">
-        <span>${isTeacherDemo ? '示範紀錄' : '正式成績'}：<strong style="color:var(--emerald-glow);">${scoreText}</strong></span>
-        <span class="chance-badge ${chanceCls}">${chanceText}</span>
-      </div>
-      <button class="start-stage-btn" ${exhausted ? 'disabled' : ''} onclick="startStage(${idx})">
-        ${isTeacherDemo
-          ? '<i class="fa-solid fa-play"></i> 教師示範測驗（不限次數・5 題隨機）'
-          : exhausted
-          ? '<i class="fa-solid fa-lock"></i> 本關已完成測驗（限測一次）'
-          : '<i class="fa-solid fa-play"></i> 開始正式測驗（僅限 1 次・5 題隨機）'
-        }
-      </button>
-    `;
-    grid.appendChild(card);
+    const isBasic = stage.tier === 'basic';
+    const isLockedAdvanced = !isBasic && !tierInfo.isAdvancedUnlocked;
+    const card = buildStageCardEl(stage, idx, rec, isTeacherDemo, isLockedAdvanced, tierInfo.basicRemaining);
+    if (isBasic) basicGrid.appendChild(card);
+    else advGrid.appendChild(card);
   });
+
+  const basicProgEl = document.getElementById('lobbyBasicProgress');
+  if (basicProgEl) basicProgEl.textContent = `${tierInfo.basicPassed} / ${tierInfo.basicTotal} 關通過`;
+
+  const basicBadge = document.getElementById('basicTierProgressBadge');
+  if (basicBadge) {
+    basicBadge.textContent = tierInfo.basicPassed >= tierInfo.basicTotal
+      ? `✅ 初階 ${tierInfo.basicTotal}/${tierInfo.basicTotal} 關全數通過！`
+      : `進度：${tierInfo.basicPassed} / ${tierInfo.basicTotal} 關通過`;
+  }
+
+  const advBadge = document.getElementById('advancedTierStatusBadge');
+  const advBanner = document.getElementById('advancedLockBanner');
+  const advBannerTxt = document.getElementById('advancedLockBannerText');
+  if (advBadge) {
+    if (isTeacherDemo) {
+      advBadge.className = 'tier-progress-badge';
+      advBadge.textContent = '👩‍🏫 教師模式全區解鎖';
+    } else if (tierInfo.isAdvancedUnlocked) {
+      advBadge.className = 'tier-progress-badge';
+      advBadge.textContent = '🔓 已解鎖進階 12 關！';
+    } else {
+      advBadge.className = 'tier-progress-badge locked';
+      advBadge.textContent = `🔒 尚需完成 ${tierInfo.basicRemaining} 關初階（達 ${STAGE_PASS_SCORE} 分）`;
+    }
+  }
+  if (advBanner) {
+    advBanner.classList.toggle('hidden', tierInfo.isAdvancedUnlocked);
+    if (advBannerTxt && !tierInfo.isAdvancedUnlocked) {
+      advBannerTxt.textContent = `請先通過上方「初階入門 8 關（每關達 ${STAGE_PASS_SCORE} 分以上）」，目前還差 ${tierInfo.basicRemaining} 關即可自動解鎖進階 12 關！`;
+    }
+  }
 
   document.getElementById('lobbyClearedCount').textContent = `${clearedCount} / ${totalStages}`;
   const avg = attemptedStages > 0 ? Math.round(totalScoreSum / totalStages) : 0;
@@ -764,7 +859,7 @@ function renderLobby() {
 }
 
 // ============================================================================
-// 5. 開始關卡（強制檢查雲端＋本機僅限測驗 1 次、立即寫入雲端鎖定、題目隨機洗牌）
+// 5. 開始關卡（驗證初進階解鎖＋每關可測 2 次原始分數不變・保留歷史最高分）
 // ============================================================================
 window.startStage = async function(stageIdx) {
   const stage = SHEETS_STAGES[stageIdx];
@@ -772,61 +867,70 @@ window.startStage = async function(stageIdx) {
   const isTeacherDemo = !!appState.currentStudent.isTeacherDemo;
 
   if (!isTeacherDemo) {
-    // 先等待先前所有雲端寫入完成（徹底杜絕上一關成績還沒寫完就被下一關覆寫吃分！）
     await cloudWriteQueue.catch(() => {});
-
-    // 開考前向雲端複驗最新狀態，杜絕跨裝置/多分頁重複作答
     await pullSingleStudentFromCloud(appState.currentStudent);
   }
 
   const rec = getStudentRecord(appState.currentStudent);
+  const tierInfo = getTierProgress(rec, isTeacherDemo);
+  if (stage.tier === 'advanced' && !tierInfo.isAdvancedUnlocked) {
+    sfx.wrong();
+    renderLobby();
+    showToast(`🔒 進階關卡尚未解鎖！請先通過初階 8 關（每關達 ${STAGE_PASS_SCORE} 分），目前還差 ${tierInfo.basicRemaining} 關。`);
+    return;
+  }
+
   if (!rec.stages[stage.stageId]) {
     rec.stages[stage.stageId] = { attempts: 0, bestScore: null, lastScore: null, history: [] };
   }
   const st = rec.stages[stage.stageId];
 
-  if (!isTeacherDemo && st.attempts >= MAX_STAGE_ATTEMPTS) {
+  if (!isTeacherDemo && (st.attempts || 0) >= MAX_STAGE_ATTEMPTS) {
     sfx.wrong();
     renderLobby();
-    showToast('🔒 本關已測驗過！每關嚴格限制只能測驗一次。');
+    showToast('🔒 本關 2 次測驗機會（含重測 1 次）已全數使用完畢，已為你鎖定最高分！');
     return;
   }
 
-  if (isTeacherDemo) {
-    st.attempts = (st.attempts || 0) + 1;
-  } else {
-    // 立即於本機與雲端排程寫入鎖定本次測驗（使用純 ASCII 時間，避免 KV Metadata UTF-8 膨脹）
-    st.attempts = 1;
-    st.bestScore = 0;
+  const nextAttemptNum = (st.attempts || 0) + 1;
+  st.attempts = nextAttemptNum;
+
+  if (!isTeacherDemo) {
+    // 重要：第 2 次重測絕不把原本已考過的 bestScore 歸零！
+    if (st.bestScore === null || st.bestScore === undefined) {
+      st.bestScore = 0;
+    }
     saveRecords();
     enqueueCloudWrite('sync_recovery', {
       student: appState.currentStudent,
       unitId: stage.stageId,
-      finalScore: 0,
-      attemptNumber: 1,
+      finalScore: Number(st.bestScore),
+      attemptNumber: nextAttemptNum,
       completedTime: getShortTaiwanTime()
     }, 3);
   }
 
   appState.activeStageIdx = stageIdx;
-  appState.currentAttemptNum = st.attempts;
-  appState.activeQuestions = shuffleArray(stage.questions).map(q => ({ ...q }));
+  appState.currentAttemptNum = nextAttemptNum;
+  appState.wasAdvancedUnlockedAtStageStart = tierInfo.isAdvancedUnlocked;
+  // 每關 3 題基本題，維持循序漸進由淺入深（避免先跳到後置步驟題讓學生困惑）
+  appState.activeQuestions = stage.questions.map(q => ({ ...q }));
   appState.activeQIdx = 0;
   appState.liveScore = 0;
   appState.combo = 0;
   appState.maxCombo = 0;
-  appState.stageRetriesLeft = MAX_STAGE_RETRIES;
-  appState.isRetryAttempt = false;
+  appState.usedFreeHint = false;
+  appState.usedHint = false;
   appState.stageStartTime = Date.now();
   appState.stageResults = [];
 
   sfx.click();
   showScreen('quizScreen');
-  renderQuestion(false);
+  renderQuestion();
 };
 
 window.confirmExitStage = function() {
-  if (confirm('⚠️ 確定要中途放棄離開嗎？每關嚴格「只能測驗一次」，中途離開將無法重新挑戰本關！')) {
+  if (confirm('⚠️ 確定要中途離開嗎？本次作答將計為已使用 1 次測驗機會（每關共有 2 次機會，原始分數不變取最高分）。')) {
     stopTimers();
     showScreen('lobbyScreen');
     renderLobby();
@@ -834,7 +938,7 @@ window.confirmExitStage = function() {
 };
 
 // ============================================================================
-// 6. 倒數計時器（每題預設 50 秒；剩餘時間達一半 25 秒時解鎖提示答案）
+// 6. 倒數計時器（每題 60 秒；免費白話提示隨時可看，剩餘 30 秒開放看參考解答減半得分）
 // ============================================================================
 function stopTimers() {
   if (appState.timerInterval) { clearInterval(appState.timerInterval); appState.timerInterval = null; }
@@ -852,14 +956,14 @@ function updateHintButtonLockState() {
     btn.disabled = true;
     btn.classList.add('hint-locked');
     btn.classList.remove('hint-unlocked');
-    btn.innerHTML = `<i class="fa-solid fa-lock"></i> 還剩 ${waitSec} 秒解鎖提示答案（時間剩一半開放・答對得分減半）`;
+    btn.innerHTML = `<i class="fa-solid fa-lock"></i> 還剩 ${waitSec} 秒解鎖參考解答（看解答答對減半得 ${QUESTION_HALF_SCORE} 分）`;
   } else {
     const wasLocked = !appState.hintUnlocked;
     appState.hintUnlocked = true;
     btn.disabled = false;
     btn.classList.remove('hint-locked');
     btn.classList.add('hint-unlocked');
-    btn.innerHTML = `<i class="fa-solid fa-lightbulb"></i> 查看提示答案（已解鎖・使用後答對得分減半得 10 分）`;
+    btn.innerHTML = `<i class="fa-solid fa-key"></i> 查看參考解答（已解鎖・使用後答對減半得 ${QUESTION_HALF_SCORE} 分）`;
     if (wasLocked && !appState.isAnswered) {
       sfx.tone(587.33, 0.09, 'sine', 0.07, 0);
       sfx.tone(880, 0.12, 'sine', 0.07, 0.08);
@@ -880,8 +984,8 @@ function startTimer(durationSec = DEFAULT_QUESTION_SECONDS, isHard = false) {
   const bar = document.getElementById('questionTimerBar');
 
   lbl.innerHTML = isHard
-    ? `<i class="fa-solid fa-stopwatch"></i> <strong>進階實作題・限時 ${totalSec} 秒</strong>（剩 ${halfTime} 秒開放提示・直接答對享愛心泡泡獎勵）`
-    : `<i class="fa-solid fa-stopwatch"></i> <strong>基礎核心題・限時 ${totalSec} 秒</strong>（剩 ${halfTime} 秒開放提示・直接答對享愛心泡泡獎勵）`;
+    ? `<i class="fa-solid fa-stopwatch"></i> <strong>實作應用題・限時 ${totalSec} 秒</strong>（免費小提示隨時看｜剩 ${halfTime} 秒開放看解答減半）`
+    : `<i class="fa-solid fa-stopwatch"></i> <strong>基本核心題・限時 ${totalSec} 秒</strong>（免費小提示隨時看｜剩 ${halfTime} 秒開放看解答減半）`;
   txt.textContent = `${totalSec}s`;
   txt.className = 'timer-countdown';
   bar.style.width = '100%';
@@ -899,10 +1003,10 @@ function startTimer(durationSec = DEFAULT_QUESTION_SECONDS, isHard = false) {
 
     updateHintButtonLockState();
 
-    if (left <= 8) {
+    if (left <= 10) {
       txt.className = 'timer-countdown danger';
       bar.className = 'timer-progress-fill danger';
-    } else if (left <= 15) {
+    } else if (left <= 20) {
       txt.className = 'timer-countdown warning';
       bar.className = 'timer-progress-fill warning';
     }
@@ -925,133 +1029,67 @@ function handleTimeout(q) {
   appState.isAnswered = true;
   appState.combo = 0;
   sfx.wrong();
-  appState.pendingFailSummary = '作答逾時';
+  recordStageQuestionResult({ qId: q.id, type: q.type, correct: false, score: 0, usedHint: appState.usedHint, timeout: true });
   updateQuizHud();
 
   const fb = document.getElementById('feedbackArea');
   fb.className = 'feedback-box error-feedback';
   fb.classList.remove('hidden');
-
-  if (appState.stageRetriesLeft > 0) {
-    // 尚有本關重測額度：暫不暴雷解答，提供「重測本題（答對得 10 分）」或「放棄重測看解答」
-    fb.innerHTML = `
-      <div class="feedback-header">
-        <span>⏰ 作答時間到（限時 ${q.timeLimit || DEFAULT_QUESTION_SECONDS} 秒）！還沒通過喔</span>
-      </div>
-      <div style="font-size:0.9rem;margin-top:4px;">
-        你目前還有 <strong style="color:var(--amber-glow);">${appState.stageRetriesLeft} / ${MAX_STAGE_RETRIES} 次</strong>本關重測額度！重測並答對可獲得一半得分（<strong>+10 分＋小獎勵</strong>）。
-      </div>
-      <div class="retry-action-row">
-        <button class="retry-q-btn" onclick="retryCurrentQuestion()">
-          <i class="fa-solid fa-rotate-right"></i> 使用重測額度再測本題（剩 ${appState.stageRetriesLeft} 次・答對 +10 分）
-        </button>
-        <button class="secondary-btn" onclick="revealAnswerAndFinalizeFail(true)">
-          📖 放棄重測，查看解答並前進下一題（0 分）
-        </button>
-      </div>
-    `;
-    fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    return;
-  }
-
-  // 重測額度已用畢：直接揭曉解答並 5 秒後自動前進下一題
-  recordStageQuestionResult({ qId: q.id, type: q.type, correct: false, score: 0, usedHint: appState.usedHint, retried: appState.isRetryAttempt, timeout: true });
+  const isLast = appState.activeQIdx >= appState.activeQuestions.length - 1;
   fb.innerHTML = `
     <div class="feedback-header">
-      <span>⏰ 作答時間到（限時 ${q.timeLimit || DEFAULT_QUESTION_SECONDS} 秒）！本題 0 分（本關重測額度已用畢）</span>
+      <span>⏰ 本題時間到（限時 ${q.timeLimit || DEFAULT_QUESTION_SECONDS} 秒）！沒關係，看完解析馬上就會了</span>
     </div>
     <div><strong>正確解答：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
-    <div class="explanation-content"><strong>【觀念解析】：</strong>${escapeHtml(q.explanation)}</div>
-    <div id="timeoutNotice" style="margin-top:8px;font-size:0.84rem;color:#fca5a5;">⏳ 5 秒後自動前往下一題...</div>
-    <button class="next-q-btn" onclick="nextQuestion()">立即前進下一題 ➔</button>
+    <div class="explanation-content"><strong>【白話解析】：</strong>${escapeHtml(q.explanation)}</div>
+    <div id="timeoutNotice" style="margin-top:8px;font-size:0.84rem;color:#fca5a5;">⏳ 5 秒後自動前往下一步...</div>
+    <button class="next-q-btn" onclick="nextQuestion()">${isLast ? '查看本關結算報告 🏆' : '立即前進下一題 ➔'}</button>
   `;
   let sec = 5;
   appState.autoSkipInterval = setInterval(() => {
     sec--;
     const n = document.getElementById('timeoutNotice');
-    if (n) n.textContent = `⏳ ${sec} 秒後自動前往下一題...`;
+    if (n) n.textContent = `⏳ ${sec} 秒後自動前往下一步...`;
     if (sec <= 0) { stopTimers(); nextQuestion(); }
   }, 1000);
   fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-window.retryCurrentQuestion = function() {
-  if (appState.stageRetriesLeft <= 0) {
-    showToast('本關 2 次重測額度已用完！');
-    return;
-  }
-  stopTimers();
-  appState.stageRetriesLeft--;
-  appState.isRetryAttempt = true;
-  sfx.click();
-  showToast(`🔄 已使用 1 次重測額度（本關剩餘 ${appState.stageRetriesLeft} 次），重測答對可得 10 分！`);
-  renderQuestion(true);
-};
-
-window.revealAnswerAndFinalizeFail = function(wasTimeout = false) {
-  stopTimers();
-  const q = appState.activeQuestions[appState.activeQIdx];
-  if (!q) return;
-  recordStageQuestionResult({
-    qId: q.id,
-    type: q.type,
-    correct: false,
-    score: 0,
-    usedHint: appState.usedHint,
-    retried: appState.isRetryAttempt,
-    timeout: !!wasTimeout
-  });
-  const fb = document.getElementById('feedbackArea');
-  if (!fb) return;
-  fb.className = 'feedback-box error-feedback';
-  fb.classList.remove('hidden');
-  fb.innerHTML = `
-    <div class="feedback-header">
-      <span>${wasTimeout ? '⏰ 本題逾時（0 分）' : '❌ 本題未通過（0 分）'}</span>
-      <span style="font-size:0.82rem;">你的操作：<code>${escapeHtml(appState.pendingFailSummary || '未通過')}</code></span>
-    </div>
-    <div><strong>正確做法：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
-    <div class="explanation-content"><strong>【實戰解析】：</strong>${escapeHtml(q.explanation)}</div>
-    <button class="next-q-btn" onclick="nextQuestion()">${appState.activeQIdx < 4 ? '記起來了，下一題 ➔' : '查看本關結算報告 🏆'}</button>
-  `;
-  fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-};
-
 // ============================================================================
-// 7. 題目渲染引擎（6 種多元實作互動題型）
+// 7. 題目渲染引擎（7 種友善互動題型，新增直覺單選 mcq＋操作小步驟引導）
 // ============================================================================
 function getTypeLabel(type) {
   const map = {
     sheet_click: '🖱️ 試算表實際操作',
-    sheet_formula: '🧮 試算表公式實作',
+    sheet_formula: '🧩 試算表公式積木',
+    mcq: '🎯 直覺觀念單選',
     drag_match: '🧲 拖曳配對挑戰',
-    order: '🧩 操作步驟排列',
-    fill_blank: '✍️ 關鍵數據／指令填空',
+    order: '🔢 操作步驟排列',
+    fill_blank: '✍️ 關鍵數據填空',
     chart_lab: '📊 圖表實戰實驗室'
   };
-  return map[type] || '🎯 實戰題';
+  return map[type] || '🎯 基本實戰題';
 }
 
 function updateQuizHud() {
   const stage = SHEETS_STAGES[appState.activeStageIdx];
-  document.getElementById('activeStageBadge').textContent = `第 ${stage.stageNum} 關`;
+  const isTeacherDemo = !!(appState.currentStudent && appState.currentStudent.isTeacherDemo);
+  document.getElementById('activeStageBadge').textContent = `${stage.tier === 'basic' ? '🟢 初階' : '🔵 進階'} 第 ${stage.stageNum} 關`;
   document.getElementById('activeStageTitle').textContent = stage.title;
   document.getElementById('questionProgressText').textContent = `第 ${appState.activeQIdx + 1} / ${appState.activeQuestions.length} 題`;
   const hudAtt = document.getElementById('hudAttemptNum');
-  if (hudAtt) hudAtt.textContent = appState.currentAttemptNum;
-  const hudRet = document.getElementById('hudRetriesLeft');
-  if (hudRet) hudRet.textContent = appState.stageRetriesLeft;
+  if (hudAtt) hudAtt.textContent = isTeacherDemo ? '示範' : appState.currentAttemptNum;
   document.getElementById('liveScoreDisplay').textContent = appState.liveScore;
   document.getElementById('comboDisplay').textContent = appState.combo;
   const pct = ((appState.activeQIdx + 1) / appState.activeQuestions.length) * 100;
   document.getElementById('progressBarFill').style.width = `${pct}%`;
 }
 
-function renderQuestion(isRetry = false) {
+function renderQuestion() {
   stopTimers();
   appState.isAnswered = false;
+  appState.usedFreeHint = false;
   appState.usedHint = false;
-  appState.isRetryAttempt = !!isRetry;
   const q = appState.activeQuestions[appState.activeQIdx];
   const isHard = q.difficulty === 'hard';
 
@@ -1059,30 +1097,32 @@ function renderQuestion(isRetry = false) {
 
   const timeLimit = q.timeLimit || DEFAULT_QUESTION_SECONDS;
   const promptHtml = escapeHtml(q.prompt).replace(/\[BLANK\]/g, '<span class="cloze-blank">【 ？ 填空 】</span>');
+  const howToHtml = q.howTo
+    ? `<div class="howto-strip"><i class="fa-solid fa-compass"></i> <span>${escapeHtml(q.howTo)}</span></div>`
+    : '';
   const container = document.getElementById('questionContainer');
   container.innerHTML = `
     <div class="question-tag-row">
       <span class="q-type-badge">${getTypeLabel(q.type)}</span>
       <span class="q-diff-badge ${isHard ? 'diff-hard' : 'diff-easy'}">
-        ${isHard ? `🔥 進階實作（${timeLimit} 秒）` : `⚡ 基礎核心（${timeLimit} 秒）`}
+        ${isHard ? `🔥 實作應用（${timeLimit} 秒）` : `⚡ 基本核心（${timeLimit} 秒）`}
       </span>
-      ${appState.isRetryAttempt ? `<span class="q-diff-badge diff-retry">🔄 重測挑戰中（答對得一半 10 分）</span>` : ''}
       <span style="font-size:0.76rem;color:var(--text-muted);margin-left:auto;">
-        ${appState.isRetryAttempt
-          ? '重測答對 +10 分🌟小獎勵'
-          : '直接答對 +20 分🫧愛心泡泡｜看提示/重測答對 +10 分🌟小獎勵'}
+        直接答對 +${QUESTION_BASE_SCORE} 分（3 題全對滿分 100）🫧愛心泡泡｜看解答答對 +${QUESTION_HALF_SCORE} 分🌟小獎勵
       </span>
     </div>
     <div class="scenario-box">
-      <div class="scenario-title">📌 課堂實作情境：</div>
+      <div class="scenario-title">📌 情境說明：</div>
       <div>${escapeHtml(q.scenario)}</div>
     </div>
     <div class="prompt-box">
-      <div class="prompt-title">🎯 本題操作任務：</div>
+      <div class="prompt-title">🎯 本題任務：</div>
       <div class="prompt-content">${promptHtml}</div>
     </div>
+    ${howToHtml}
     <div id="interactiveArea"></div>
     <div id="hintBarSlot"></div>
+    <div id="freeHintArea" class="free-hint-box hidden"></div>
     <div id="hintArea" class="hint-box hidden"></div>
     <div id="feedbackArea" class="feedback-box hidden"></div>
   `;
@@ -1090,6 +1130,7 @@ function renderQuestion(isRetry = false) {
   const area = document.getElementById('interactiveArea');
   if (q.type === 'sheet_click') renderSheetClickWidget(area, q);
   else if (q.type === 'sheet_formula') renderSheetFormulaWidget(area, q);
+  else if (q.type === 'mcq') renderMcqWidget(area, q);
   else if (q.type === 'drag_match') renderDragMatchWidget(area, q);
   else if (q.type === 'order') renderOrderWidget(area, q);
   else if (q.type === 'fill_blank') renderFillBlankWidget(area, q);
@@ -1105,33 +1146,74 @@ function renderHintBar(q) {
   const halfTime = Math.floor(totalSec / 2);
   slot.innerHTML = `
     <div class="hint-action-bar">
-      <button id="btnHint" class="hint-btn hint-locked" disabled>
-        <i class="fa-solid fa-lock"></i> 還剩 ${totalSec - halfTime} 秒解鎖提示答案（時間剩一半開放・答對得分減半）
+      <button id="btnFreeHint" class="hint-free-btn">
+        <i class="fa-solid fa-lightbulb"></i> 看不懂題意？點我看免費白話小提示（不扣分）
       </button>
-      <button id="btnGiveUp" class="give-up-btn hidden"><i class="fa-solid fa-forward"></i> 仍想不出來，跳過本題（0 分）</button>
+      <button id="btnHint" class="hint-btn hint-locked" disabled>
+        <i class="fa-solid fa-lock"></i> 還剩 ${totalSec - halfTime} 秒解鎖參考解答（看解答答對減半得 ${QUESTION_HALF_SCORE} 分）
+      </button>
+      <button id="btnGiveUp" class="give-up-btn hidden"><i class="fa-solid fa-forward"></i> 跳過本題（0 分）</button>
     </div>
   `;
+  document.getElementById('btnFreeHint').onclick = () => {
+    if (appState.isAnswered) return;
+    sfx.click();
+    appState.usedFreeHint = true;
+    const fh = document.getElementById('freeHintArea');
+    fh.innerHTML = `<strong>💡 免費白話小提示（完全不扣分）：</strong>${escapeHtml(q.hint)}`;
+    fh.classList.remove('hidden');
+  };
   document.getElementById('btnHint').onclick = () => {
     if (appState.isAnswered) return;
     if (appState.secondsLeft > halfTime) {
-      showToast(`🔒 需等作答時間剩一半（${halfTime} 秒）才可開啟提示答案喔！`);
+      showToast(`🔒 需等作答時間剩一半（${halfTime} 秒）才可查看參考解答喔！先點左邊的免費小提示吧！`);
       return;
     }
     sfx.click();
     appState.usedHint = true;
     const h = document.getElementById('hintArea');
     h.innerHTML = `
-      <div><strong>💡 操作提示：</strong>${escapeHtml(q.hint)}</div>
-      <div style="margin-top:6px;"><strong>🔑 提示答案參考：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
-      <div style="margin-top:4px;font-size:0.8rem;opacity:0.9;">⚠️ 已開啟提示答案：依提示完成作答將以<strong>得分減半（+10 分）</strong>計分，不觸發無提示愛心泡泡獎勵。</div>
+      <div><strong>🔑 參考解答：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
+      <div style="margin-top:4px;font-size:0.8rem;opacity:0.9;">⚠️ 已開啟參考解答：依解答完成作答得分減半（<strong>+${QUESTION_HALF_SCORE} 分＋🌟小獎勵</strong>）。</div>
     `;
     h.classList.remove('hidden');
     document.getElementById('btnGiveUp').classList.remove('hidden');
   };
   document.getElementById('btnGiveUp').onclick = () => {
     if (appState.isAnswered) return;
-    submitResult(false, q, '查看解答（跳過）', true);
+    submitResult(false, q, '跳過本題', true);
   };
+}
+
+// ============================================================================
+// 7.5 互動元件：直覺觀念單選 (mcq)
+// ============================================================================
+function renderMcqWidget(area, q) {
+  const opts = shuffleArray(q.config.options || []);
+  const letters = ['A', 'B', 'C', 'D'];
+  const grid = document.createElement('div');
+  grid.className = 'mcq-grid';
+  grid.innerHTML = opts.map((opt, idx) => `
+    <button type="button" class="mcq-option-btn" data-opt-idx="${idx}">
+      <span class="mcq-letter">${letters[idx] || (idx + 1)}</span>
+      <span style="flex:1;line-height:1.45;">${escapeHtml(opt)}</span>
+    </button>
+  `).join('');
+  area.appendChild(grid);
+
+  grid.querySelectorAll('.mcq-option-btn').forEach(btn => {
+    btn.onclick = () => {
+      if (appState.isAnswered) return;
+      const chosen = opts[parseInt(btn.getAttribute('data-opt-idx'), 10)];
+      const ok = chosen === q.config.correctOption;
+      grid.querySelectorAll('.mcq-option-btn').forEach((b, i) => {
+        b.disabled = true;
+        if (opts[i] === q.config.correctOption) b.classList.add('mcq-correct');
+      });
+      if (!ok) btn.classList.add('mcq-wrong');
+      submitResult(ok, q, chosen);
+    };
+  });
 }
 
 // ============================================================================
@@ -2030,32 +2112,45 @@ function renderChartLabWidget(area, q) {
 }
 
 // ============================================================================
-// 13. 批改回饋與單關結算
+// 13. 批改回饋與單關結算（每關 3 題：33 / 33 / 34 分滿分 100；看解答減半 +17 分）
 // ============================================================================
 function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
   stopTimers();
   appState.isAnswered = true;
 
-  const isHalfScore = appState.usedHint || appState.isRetryAttempt;
-  const earned = isCorrect ? (isHalfScore ? 10 : 20) : 0;
+  const isHalfScore = !!appState.usedHint;
+  const totalQ = appState.activeQuestions.length;
+  const isLastQuestion = appState.activeQIdx === totalQ - 1;
+  const allPrevDirectPerfect = appState.stageResults.length === totalQ - 1 &&
+    appState.stageResults.every(r => r.correct && !r.usedHint);
+
+  let earned = 0;
+  if (isCorrect) {
+    if (isHalfScore) {
+      earned = QUESTION_HALF_SCORE;
+    } else if (isLastQuestion && allPrevDirectPerfect && appState.liveScore === QUESTION_BASE_SCORE * (totalQ - 1)) {
+      // 3 題全對且皆未看參考解答：第 3 題補 1 分湊成滿分 100 分（33 + 33 + 34 = 100）
+      earned = 100 - appState.liveScore;
+    } else {
+      earned = QUESTION_BASE_SCORE;
+    }
+  }
 
   if (isCorrect) {
     const isHard = q.difficulty === 'hard';
     appState.combo++;
     if (appState.combo > appState.maxCombo) appState.maxCombo = appState.combo;
-    appState.liveScore += earned;
+    appState.liveScore = Math.min(100, appState.liveScore + earned);
 
     if (!isHalfScore) {
-      // 直接答對不看提示且首次過關 (+20 分)：專屬「🫧💖 愛心泡泡動畫＋綵帶鼓勵」大獎勵！
       if (isHard) sfx.correctHard();
       else sfx.correct();
       triggerQuestionCelebration(q, earned, appState.combo);
     } else {
-      // 看提示答對 (+10 分) 或重測答對 (+10 分)：專屬「🌟 暖心小獎勵動畫」！
       sfx.tone(523.25, 0.1, 'triangle', 0.12, 0);
       sfx.tone(659.25, 0.1, 'triangle', 0.12, 0.08);
       sfx.tone(783.99, 0.14, 'sine', 0.11, 0.16);
-      triggerMiniReward(q, earned, appState.isRetryAttempt);
+      triggerMiniReward(q, earned);
     }
 
     recordStageQuestionResult({
@@ -2064,26 +2159,32 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
       correct: true,
       score: earned,
       usedHint: appState.usedHint,
-      retried: appState.isRetryAttempt,
       timeout: false
     });
   } else {
     sfx.wrong();
     appState.combo = 0;
-    appState.pendingFailSummary = userSummary;
+    recordStageQuestionResult({
+      qId: q.id,
+      type: q.type,
+      correct: false,
+      score: 0,
+      usedHint: appState.usedHint,
+      timeout: false
+    });
   }
 
-  // 逐題即時落盤並排程同步最新累積得分至雲端（教師示範模式不寫入學生雲端資料庫）
+  // 逐題即時落盤並排程同步最高分至雲端（第 2 次重測不覆蓋既有更高分；教師模式不寫入雲端）
   if (appState.currentStudent && !appState.currentStudent.isTeacherDemo) {
     const curStage = SHEETS_STAGES[appState.activeStageIdx];
     const recLive = getStudentRecord(appState.currentStudent);
     if (!recLive.stages[curStage.stageId]) {
-      recLive.stages[curStage.stageId] = { attempts: 1, bestScore: 0, lastScore: 0, history: [] };
+      recLive.stages[curStage.stageId] = { attempts: appState.currentAttemptNum, bestScore: 0, lastScore: 0, history: [] };
     }
     const stLive = recLive.stages[curStage.stageId];
-    stLive.attempts = Math.max(1, stLive.attempts || 1);
+    stLive.attempts = Math.max(appState.currentAttemptNum, stLive.attempts || 1);
     stLive.lastScore = appState.liveScore;
-    if (stLive.bestScore === null || appState.liveScore > stLive.bestScore) {
+    if (stLive.bestScore === null || stLive.bestScore === undefined || appState.liveScore > Number(stLive.bestScore)) {
       stLive.bestScore = appState.liveScore;
     }
     saveRecords();
@@ -2091,8 +2192,8 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
       enqueueCloudWrite('sync_recovery', {
         student: appState.currentStudent,
         unitId: curStage.stageId,
-        finalScore: appState.liveScore,
-        attemptNumber: 1,
+        finalScore: Number(stLive.bestScore),
+        attemptNumber: appState.currentAttemptNum,
         completedTime: getShortTaiwanTime()
       }, 2);
     }
@@ -2106,57 +2207,26 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
   if (isCorrect) {
     fb.className = 'feedback-box success-feedback';
     const headerMsg = !isHalfScore
-      ? `🫧💖 無提示直接答對！+${earned} 分（獲得愛心泡泡獎勵！）`
-      : appState.isRetryAttempt
-      ? `🌟 重測挑戰成功！+${earned} 分小獎勵 <small>(重測得分減半)</small>`
-      : `🌟 參考提示答對！+${earned} 分小獎勵 <small>(提示得分減半)</small>`;
+      ? `🫧💖 太棒了！答對 +${earned} 分（獲得愛心泡泡獎勵！）`
+      : `🌟 參考解答答對！+${earned} 分小獎勵 <small>(看解答得分減半)</small>`;
     fb.innerHTML = `
       <div class="feedback-header">
         <span>${headerMsg}</span>
         ${appState.combo >= 2 ? `<span style="color:#fbbf24;">🔥 連擊 x${appState.combo}！</span>` : ''}
       </div>
-      <div class="explanation-content"><strong>【實戰解析】：</strong>${escapeHtml(q.explanation)}</div>
-      <button class="next-q-btn" onclick="nextQuestion()">${appState.activeQIdx < 4 ? '前往下一題 ➔' : '查看本關結算報告 🏆'}</button>
-    `;
-  } else if (!isGiveUp && appState.stageRetriesLeft > 0) {
-    // 答錯且尚有本關重測額度：提供重測本題（答對得 10 分）或放棄查看解答
-    fb.className = 'feedback-box error-feedback';
-    fb.innerHTML = `
-      <div class="feedback-header">
-        <span>❌ 這次還沒通過喔！你的操作：<code>${escapeHtml(userSummary)}</code></span>
-      </div>
-      <div style="font-size:0.9rem;margin-top:4px;">
-        本關還剩 <strong style="color:var(--amber-glow);">${appState.stageRetriesLeft} / ${MAX_STAGE_RETRIES} 次</strong>單題重測額度！想再試一次嗎？（重測答對得分減半 <strong>+10 分＋小獎勵</strong>）
-      </div>
-      <div class="retry-action-row">
-        <button class="retry-q-btn" onclick="retryCurrentQuestion()">
-          <i class="fa-solid fa-rotate-right"></i> 使用重測額度再測本題（剩 ${appState.stageRetriesLeft} 次・答對 +10 分）
-        </button>
-        <button class="secondary-btn" onclick="revealAnswerAndFinalizeFail(false)">
-          📖 放棄重測，查看解答並前進下一題（0 分）
-        </button>
-      </div>
+      <div class="explanation-content"><strong>【白話解析】：</strong>${escapeHtml(q.explanation)}</div>
+      <button class="next-q-btn" onclick="nextQuestion()">${!isLastQuestion ? '前往下一題 ➔' : '查看本關結算報告 🏆'}</button>
     `;
   } else {
-    // 放棄跳過或重測額度已用畢：直接記錄 0 分並顯示完整解答
-    recordStageQuestionResult({
-      qId: q.id,
-      type: q.type,
-      correct: false,
-      score: 0,
-      usedHint: appState.usedHint,
-      retried: appState.isRetryAttempt,
-      timeout: false
-    });
     fb.className = `feedback-box ${isGiveUp ? 'info-feedback' : 'error-feedback'}`;
     fb.innerHTML = `
       <div class="feedback-header">
-        <span>${isGiveUp ? '📖 已顯示解答（0 分）' : '❌ 操作有誤喔！（0 分・本關重測額度已用畢）'}</span>
-        <span style="font-size:0.82rem;">你的操作：<code>${escapeHtml(userSummary)}</code></span>
+        <span>${isGiveUp ? '📖 已跳過本題（0 分）' : '❌ 差一點點喔！（0 分・別氣餒，整關還可重測一次原分不變！）'}</span>
+        <span style="font-size:0.82rem;">你的選擇：<code>${escapeHtml(userSummary)}</code></span>
       </div>
       <div><strong>正確做法：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
-      <div class="explanation-content"><strong>【實戰解析】：</strong>${escapeHtml(q.explanation)}</div>
-      <button class="next-q-btn" onclick="nextQuestion()">${appState.activeQIdx < 4 ? '記起來了，下一題 ➔' : '查看本關結算報告 🏆'}</button>
+      <div class="explanation-content"><strong>【白話解析】：</strong>${escapeHtml(q.explanation)}</div>
+      <button class="next-q-btn" onclick="nextQuestion()">${!isLastQuestion ? '看懂了，下一題 ➔' : '查看本關結算報告 🏆'}</button>
     `;
   }
   fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -2166,53 +2236,93 @@ window.nextQuestion = function() {
   stopTimers();
   if (appState.activeQIdx + 1 < appState.activeQuestions.length) {
     appState.activeQIdx++;
-    renderQuestion(false);
+    renderQuestion();
   } else {
     concludeStage();
   }
 };
+
+function findNextAvailableStageIdx(curIdx, rec, isTeacherDemo) {
+  const tierInfo = getTierProgress(rec, isTeacherDemo);
+  const curStage = SHEETS_STAGES[curIdx];
+  // 先找同區下一關（例如初階 S07 -> S09），若同區都過了且進階已解鎖就帶去進階第 1 關
+  const sameTierCandidates = SHEETS_STAGES
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s, idx }) => idx !== curIdx && s.tier === curStage.tier);
+
+  const orderedAfter = [
+    ...sameTierCandidates.filter(x => x.idx > curIdx),
+    ...sameTierCandidates.filter(x => x.idx < curIdx)
+  ];
+
+  for (const item of orderedAfter) {
+    const d = rec.stages[item.s.stageId];
+    const att = d ? (d.attempts || 0) : 0;
+    const passed = d && d.bestScore !== null && Number(d.bestScore) >= STAGE_PASS_SCORE;
+    if (isTeacherDemo || (!passed && att < MAX_STAGE_ATTEMPTS)) return item.idx;
+  }
+
+  if (tierInfo.isAdvancedUnlocked) {
+    for (let idx = 0; idx < SHEETS_STAGES.length; idx++) {
+      const s = SHEETS_STAGES[idx];
+      if (s.tier !== 'advanced') continue;
+      const d = rec.stages[s.stageId];
+      const att = d ? (d.attempts || 0) : 0;
+      const passed = d && d.bestScore !== null && Number(d.bestScore) >= STAGE_PASS_SCORE;
+      if (isTeacherDemo || (!passed && att < MAX_STAGE_ATTEMPTS)) return idx;
+    }
+  }
+  return -1;
+}
 
 function concludeStage() {
   const stage = SHEETS_STAGES[appState.activeStageIdx];
   const score = appState.liveScore;
   const elapsed = Math.max(1, Math.round((Date.now() - appState.stageStartTime) / 1000));
   const timeStr = getShortTaiwanTime();
+  const isTeacherDemo = !!appState.currentStudent.isTeacherDemo;
 
   const rec = getStudentRecord(appState.currentStudent);
+  const wasUnlockedBefore = !!appState.wasAdvancedUnlockedAtStageStart;
+
   if (!rec.stages[stage.stageId]) {
-    rec.stages[stage.stageId] = { attempts: 1, bestScore: score, lastScore: score, history: [] };
+    rec.stages[stage.stageId] = { attempts: appState.currentAttemptNum, bestScore: score, lastScore: score, history: [] };
   }
   const st = rec.stages[stage.stageId];
-  st.attempts = Math.max(1, st.attempts || 1);
+  st.attempts = Math.max(appState.currentAttemptNum, st.attempts || 1);
   st.lastScore = score;
-  if (st.bestScore === null || score > st.bestScore) st.bestScore = score;
+  if (st.bestScore === null || st.bestScore === undefined || score > Number(st.bestScore)) {
+    st.bestScore = score;
+  }
   if (!Array.isArray(st.history)) st.history = [];
-  st.history.push({ attempt: 1, score, elapsed, time: timeStr });
+  st.history.push({ attempt: appState.currentAttemptNum, score, elapsed, time: timeStr });
   saveRecords();
 
-  // 排程寫入正式完賽成績與完整歷程至 Cloudflare KV（序列寫入，絕不被下一關覆寫！）
+  const tierAfter = getTierProgress(rec, isTeacherDemo);
+  const justUnlockedAdvanced = !isTeacherDemo && !wasUnlockedBefore && tierAfter.isAdvancedUnlocked;
+
   const submitPayload = {
     student: appState.currentStudent,
     unitId: stage.stageId,
     unitTitle: `第${stage.stageNum}關_${stage.title}`,
-    finalScore: score,
-    attemptNumber: 1,
+    finalScore: Number(st.bestScore),
+    attemptNumber: appState.currentAttemptNum,
     completedTime: timeStr,
     timeSpentSec: elapsed,
-    unitHistory: [{ attempt: 1, score, time: timeStr, timestamp: Date.now() }],
+    unitHistory: st.history,
     results: appState.stageResults
   };
   appState.lastSubmitPayload = submitPayload;
 
-  if (score >= 60) {
+  if (score >= STAGE_PASS_SCORE || justUnlockedAdvanced) {
     sfx.fanfare();
     triggerStageCelebration(stage, score);
   }
 
   document.getElementById('resultStageTitle').textContent = `第 ${stage.stageNum} 關：${stage.title}`;
   const matrixHtml = appState.stageResults.map((r, i) => {
-    const cls = r.correct ? ((r.usedHint || r.retried) ? 'hint' : 'ok') : 'fail';
-    const tag = r.correct ? (r.retried ? '重測對' : (r.usedHint ? '提示對' : '直破全對')) : (r.timeout ? '逾時' : '未通過');
+    const cls = r.correct ? (r.usedHint ? 'hint' : 'ok') : 'fail';
+    const tag = r.correct ? (r.usedHint ? '看解答對' : '直接答對') : (r.timeout ? '逾時' : '未通過');
     return `<div class="matrix-card ${cls}">
       <div style="font-size:0.74rem;color:var(--text-muted);">第 ${i + 1} 題</div>
       <div style="font-size:1.1rem;font-weight:900;margin:2px 0;">+${r.score}</div>
@@ -2220,37 +2330,45 @@ function concludeStage() {
     </div>`;
   }).join('');
 
-  const isTeacherDemo = !!appState.currentStudent.isTeacherDemo;
-  const nextStageIdx = appState.activeStageIdx + 1;
-  const nextStageRec = nextStageIdx < SHEETS_STAGES.length ? rec.stages[SHEETS_STAGES[nextStageIdx].stageId] : null;
-  const canStartNext = nextStageIdx < SHEETS_STAGES.length && (isTeacherDemo || !nextStageRec || nextStageRec.attempts < MAX_STAGE_ATTEMPTS);
+  const canRetryThisStage = isTeacherDemo || (st.attempts < MAX_STAGE_ATTEMPTS);
+  const nextStageIdx = findNextAvailableStageIdx(appState.activeStageIdx, rec, isTeacherDemo);
+  const nextStageObj = nextStageIdx >= 0 ? SHEETS_STAGES[nextStageIdx] : null;
+  const passedNow = score >= STAGE_PASS_SCORE;
+
+  const unlockBannerHtml = justUnlockedAdvanced
+    ? `<div style="margin:12px 0;padding:12px 16px;border-radius:12px;background:linear-gradient(135deg,rgba(16,185,129,0.2),rgba(59,130,246,0.2));border:2px solid #10b981;font-weight:900;color:#059669;">
+         🎉 恭喜你！初階入門 8 關全數達 ${STAGE_PASS_SCORE} 分通過，已正式解鎖【🔵 進階挑戰 12 關】！
+       </div>`
+    : '';
 
   document.getElementById('resultDetailsContainer').innerHTML = `
     <div class="result-score-big">${score} <span style="font-size:1.2rem;color:var(--text-muted);">/ 100 分</span></div>
+    ${unlockBannerHtml}
     <div id="resultCloudBadge" class="result-cloud-badge ${isTeacherDemo ? 'ok' : 'syncing'}">
       ${isTeacherDemo
         ? '<i class="fa-solid fa-chalkboard-user"></i> 教師示範模式（不寫入學生雲端成績，可無限次重測）'
-        : '<i class="fa-solid fa-spinner fa-spin"></i> 正在將成績同步至雲端資料庫…'
+        : '<i class="fa-solid fa-spinner fa-spin"></i> 正在將最高成績同步至雲端資料庫…'
       }
     </div>
     <p style="color:var(--text-muted);font-size:0.9rem;margin-top:6px;">
-      ${isTeacherDemo ? '示範最高分' : '正式鎖定成績'}：<strong style="color:var(--emerald-glow);">${st.bestScore} 分</strong> ｜
-      ${isTeacherDemo ? '教師模式（可隨時重測）' : '每關嚴格限測 1 次（已鎖定）'}｜
+      ${passedNow ? '✅ 本次達 66 分通過！' : '💪 還差一點達 66 分通過喔！'} ｜
+      ${isTeacherDemo ? '示範最高分' : '本關最高成績'}：<strong style="color:var(--emerald-glow);">${st.bestScore} 分</strong> ｜
+      ${isTeacherDemo ? '教師模式' : `已使用 ${st.attempts} / ${MAX_STAGE_ATTEMPTS} 次（重測原始分數不變）`} ｜
       作答耗時：${elapsed} 秒
     </p>
     <div class="result-matrix-grid">${matrixHtml}</div>
     <div class="result-actions-row">
       <button class="secondary-btn" onclick="showScreen('lobbyScreen');renderLobby();">
-        <i class="fa-solid fa-grid-2"></i> 返回 ${SHEETS_STAGES.length} 關大廳
+        <i class="fa-solid fa-grid-2"></i> 返回 20 關分階大廳
       </button>
-      ${isTeacherDemo ? `
-        <button class="secondary-btn" onclick="startStage(${appState.activeStageIdx})">
-          <i class="fa-solid fa-rotate-right"></i> 教師再測一次本關
+      ${canRetryThisStage ? `
+        <button class="retry-q-btn" onclick="startStage(${appState.activeStageIdx})">
+          <i class="fa-solid fa-rotate-right"></i> ${isTeacherDemo ? '教師再測一次本關' : '重測一次（原始分數不變・取最高分）'}
         </button>
       ` : ''}
-      ${canStartNext ? `
+      ${nextStageObj ? `
         <button class="primary-btn" id="btnNextStageAfterSync" ${isTeacherDemo ? '' : 'disabled'} onclick="startStage(${nextStageIdx})">
-          ${isTeacherDemo ? `前進第 ${nextStageIdx + 1} 關 ➔` : '<i class="fa-solid fa-spinner fa-spin"></i> 同步成績中，請稍候…'}
+          ${isTeacherDemo ? `前進第 ${nextStageObj.stageNum} 關 ➔` : '<i class="fa-solid fa-spinner fa-spin"></i> 同步成績中，請稍候…'}
         </button>
       ` : ''}
       ${!isTeacherDemo ? `
@@ -2267,9 +2385,9 @@ function concludeStage() {
     enqueueCloudWrite('sync_recovery', submitPayload, 3).then(ok => {
       updateResultCloudBadge(ok);
       const nextBtn = document.getElementById('btnNextStageAfterSync');
-      if (nextBtn) {
+      if (nextBtn && nextStageObj) {
         nextBtn.disabled = false;
-        nextBtn.innerHTML = `前進第 ${nextStageIdx + 1} 關 ➔`;
+        nextBtn.innerHTML = `前進第 ${nextStageObj.stageNum} 關 ➔`;
       }
     });
   }
@@ -2552,7 +2670,8 @@ window.renderAdminQuestionBank = function() {
     });
   });
 
-  if (countEl) countEl.textContent = `顯示 ${items.length} / 100 題`;
+  const totalQ = SHEETS_STAGES.reduce((acc, s) => acc + s.questions.length, 0);
+  if (countEl) countEl.textContent = `顯示 ${items.length} / ${totalQ} 題`;
   if (items.length === 0) {
     listEl.innerHTML = `<div style="text-align:center;padding:24px;color:var(--text-muted);">查無符合關鍵字的題目</div>`;
     return;
@@ -2560,16 +2679,19 @@ window.renderAdminQuestionBank = function() {
 
   listEl.innerHTML = items.map(({ st, q, qIdx }) => {
     let extraDetail = '';
-    if (q.type === 'drag_match' && q.config?.pairs) {
+    if (q.type === 'mcq' && q.config?.options) {
+      extraDetail = `<div style="font-size:0.78rem;color:var(--text-muted);"><strong>四個選項：</strong>${q.config.options.map(o => `[${escapeHtml(o)}]`).join(' ｜ ')}</div>`;
+    } else if (q.type === 'drag_match' && q.config?.pairs) {
       extraDetail = `<div style="font-size:0.78rem;color:var(--text-muted);"><strong>配對明細：</strong>${q.config.pairs.map(p => `[${escapeHtml(p.item)} ➔ ${escapeHtml(p.slot)}]`).join(' ｜ ')}</div>`;
     } else if (q.type === 'order' && q.config?.steps) {
       extraDetail = `<div style="font-size:0.78rem;color:var(--text-muted);"><strong>正確步驟：</strong>${q.config.steps.map((s, i) => `${i + 1}. ${escapeHtml(s)}`).join(' ➔ ')}</div>`;
     }
+    const tierBadge = st.tier === 'basic' ? '🟢 初階' : '🔵 進階';
     return `<div class="qbank-card">
       <div class="qbank-card-head">
-        <span class="stage-badge">第 ${st.stageNum} 關・Q${qIdx + 1} (${q.id})</span>
+        <span class="stage-badge">${tierBadge} 第 ${st.stageNum} 關・Q${qIdx + 1} (${q.id})</span>
         <span class="q-type-badge">${getTypeLabel(q.type)}</span>
-        <span class="q-diff-badge ${q.difficulty === 'hard' ? 'diff-hard' : 'diff-easy'}">${q.difficulty === 'hard' ? '進階 50s' : '基礎 50s'}</span>
+        <span class="q-diff-badge ${q.difficulty === 'hard' ? 'diff-hard' : 'diff-easy'}">${q.timeLimit || 60}s</span>
         <span style="color:var(--text-muted);margin-left:auto;">${escapeHtml(st.title)}</span>
       </div>
       <div style="font-size:0.84rem;color:var(--text-muted);"><strong>情境：</strong>${escapeHtml(q.scenario)}</div>
@@ -2702,7 +2824,7 @@ window.renderAdminTable = function() {
     const cells = SHEETS_STAGES.map(st => {
       const d = r.stages?.[st.stageId];
       if (d && d.bestScore !== null && d.bestScore !== undefined) {
-        const pass = d.bestScore >= 60;
+        const pass = d.bestScore >= STAGE_PASS_SCORE;
         const bg = pass ? 'rgba(16,185,129,0.18)' : 'rgba(244,63,94,0.16)';
         const col = pass ? '#059669' : '#e11d48';
         return `<span title="第${st.stageNum}關 ${st.title}：${d.bestScore}分" style="display:inline-block;padding:1px 5px;margin:1px;border-radius:4px;background:${bg};color:${col};font-weight:700;font-size:0.72rem;">${st.stageNum}:${d.bestScore}</span>`;
@@ -2759,7 +2881,7 @@ window.openStudentDetailModal = async function(studentId) {
         ? (d.history[d.history.length - 1].time || '--')
         : (hasScore ? '已同步' : '--');
       const statusHtml = hasScore
-        ? (d.bestScore >= 60 ? '<span style="color:#059669;font-weight:800;">✅ 已完成</span>' : '<span style="color:#e11d48;font-weight:800;">⚠️ 未達 60</span>')
+        ? (d.bestScore >= STAGE_PASS_SCORE ? '<span style="color:#059669;font-weight:800;">✅ 已通過</span>' : '<span style="color:#e11d48;font-weight:800;">⚠️ 未達 66</span>')
         : (att > 0 ? '<span style="color:#d97706;font-weight:800;">⏳ 作答中/中斷</span>' : '<span style="color:#94a3b8;">尚未測驗</span>');
 
       return `<tr>
@@ -2989,20 +3111,15 @@ function showCelebrationCard({ tierClass, pillText, emoji, headline, sub, heartC
   }, 2250);
 }
 
-function triggerMiniReward(q, earnedPts, isRetry = false) {
-  const miniPool = isRetry
-    ? [
-        { emoji: '🌟💪✨', headline: '重測突破成功！', sub: '越挫越勇不放棄，獲得 +10 分暖心星光小獎勵！' },
-        { emoji: '👏🌱⭐', headline: '太棒了！重測過關！', sub: '修正錯誤就是進步的開始，送上閃耀小星星！' }
-      ]
-    : [
-        { emoji: '🌟💡✨', headline: '善用提示成功解題！', sub: '看懂思路自己操作到位，獲得 +10 分星光小獎勵！' },
-        { emoji: '🌱⭐👏', headline: '學起來了！答對 +10 分！', sub: '下一題挑戰不看提示，解鎖滿分愛心泡泡大獎！' }
-      ];
+function triggerMiniReward(q, earnedPts) {
+  const miniPool = [
+    { emoji: '🌟💡✨', headline: '善用參考解答成功解題！', sub: `看懂思路自己操作到位，獲得 +${earnedPts} 分星光小獎勵！` },
+    { emoji: '🌱⭐👏', headline: `學起來了！答對 +${earnedPts} 分！`, sub: '下一題挑戰不看解答，解鎖 33 分滿分愛心泡泡大獎！' }
+  ];
   const pick = miniPool[Math.floor(Math.random() * miniPool.length)];
   showCelebrationCard({
     tierClass: 'celebrate-mini',
-    pillText: isRetry ? `🌟 重測成功小獎勵 +${earnedPts} 分` : `🌟 提示解題小獎勵 +${earnedPts} 分`,
+    pillText: `🌟 參考解答解題小獎勵 +${earnedPts} 分`,
     emoji: pick.emoji,
     headline: pick.headline,
     sub: pick.sub,

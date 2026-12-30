@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.9.0">
+  <link rel="stylesheet" href="sheets-style.css?v=2.0.0">
 </head>
 <body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
@@ -25,7 +25,7 @@
         </div>
         <div class="brand-text">
           <h1>SheetMaster 試算表與圖表特工隊</h1>
-          <p>國中資訊科技・Google 試算表十大技巧 ＋ 5 大跨分頁 20 關實作闖關</p>
+          <p>國中資訊科技・初階 8 關入門 ＋ 進階 12 關挑戰（每關 3 題基本題）</p>
         </div>
       </div>
 
@@ -67,7 +67,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.9 | 2026-12-30 08:00
+          v2.0 | 2026-12-30 10:30
         </div>
       </div>
     </div>
@@ -83,7 +83,7 @@
         </div>
         <h2 class="login-title">試算表特工身分登入</h2>
         <p class="login-subtitle">
-          請如實輸入學校 115 級正式名條資料（班級、座號、姓名、正式學號），系統將驗證身分並即時與雲端資料庫雙向同步 20 關正式成績（<strong>每關僅限測驗一次</strong>）。
+          請輸入學校 115 級正式名條資料（班級、座號、姓名、正式學號），系統即時同步雲端成績。<strong>初階 8 關入門＋進階 12 關挑戰</strong>，每關 3 題基本題（60 秒／題），<strong>皆可正式測驗＋重測一次且原始分數不變</strong>！
         </p>
 
         <div class="login-form">
@@ -124,20 +124,23 @@
       </div>
     </section>
 
-    <!-- 畫面 2：15 關卡任務大廳 -->
+    <!-- 畫面 2：20 關分階任務大廳（初階 8 關＋進階 12 關） -->
     <section id="lobbyScreen" class="screen-view hidden">
       <div class="lobby-header">
-        <div class="lobby-tag"><i class="fa-solid fa-bolt"></i> GOOGLE SHEETS &amp; CHARTS 20-STAGE QUEST</div>
-        <h2 class="lobby-title">Google 試算表與圖表・20 關全能特訓營</h2>
+        <div class="lobby-tag"><i class="fa-solid fa-bolt"></i> GOOGLE SHEETS &amp; CHARTS 20-STAGE TIERED QUEST</div>
+        <h2 class="lobby-title">Google 試算表與圖表・初進階 20 關特訓營</h2>
         <p class="lobby-subtitle">
-          涵蓋《班級成績單十大必學技巧（第 1～15 關）》＋《5 個跨分頁進階函數實戰：IFS / COUNTIF / MIN防呆 / XLOOKUP / MAX-MIN 偏科偵測（第 16～20 關）》，
-          <strong>共 20 關 × 每關 5 題（100 題）</strong>，結合<strong>模擬試算表實作、公式輸入、拖曳配對、步驟排列、圖表實驗室</strong>！
+          全面改版國中白話題庫＋公式積木輔助！先完成<strong>🟢 初階入門 8 關（第 1～7、9 關，每關達 66 分通過）</strong>，即可自動解鎖<strong>🔵 進階挑戰 12 關（第 8、10～20 關）</strong>！每關僅 3 題基本題，輕鬆上手零壓力！
         </p>
 
         <!-- 總覽戰績條 -->
         <div class="lobby-stats-strip">
           <div class="stat-pill">
-            <span class="stat-k">已完成關卡</span>
+            <span class="stat-k">🟢 初階解鎖進度</span>
+            <strong id="lobbyBasicProgress" class="stat-v">0 / 8 關通過</strong>
+          </div>
+          <div class="stat-pill">
+            <span class="stat-k">全部已通過關卡</span>
             <strong id="lobbyClearedCount" class="stat-v">0 / 20</strong>
           </div>
           <div class="stat-pill">
@@ -145,12 +148,12 @@
             <strong id="lobbyAvgScore" class="stat-v">0 分</strong>
           </div>
           <div class="stat-pill">
-            <span class="stat-k">限時與提示</span>
-            <strong class="stat-v">每題 50 秒（剩 25 秒開放提示・減半得 10 分）</strong>
+            <span class="stat-k">題量與時間</span>
+            <strong class="stat-v">每關 3 題（33/33/34 分滿分 100）・每題 60 秒</strong>
           </div>
           <div class="stat-pill stat-pill-warn">
             <span class="stat-k">測驗與重測</span>
-            <strong class="stat-v">每關限測 1 次｜每關 5 題享 2 次重測額度（過關得 10 分）</strong>
+            <strong class="stat-v">每關可測 2 次（含重測 1 次・原始分數不變取最高分）</strong>
           </div>
           <button class="secondary-btn" onclick="copyOverallReceipt()">
             <i class="fa-solid fa-copy"></i> 複製 20 關總成績憑證
@@ -158,8 +161,31 @@
         </div>
       </div>
 
-      <!-- 15 關卡片網格 -->
-      <div id="stagesGrid" class="stages-grid"></div>
+      <!-- 初階入門區（8 關：第 1~7 及 9 關） -->
+      <div class="tier-section-header tier-basic">
+        <div class="tier-header-left">
+          <span class="tier-pill basic">🟢 初階入門區（8 關）</span>
+          <h3>基礎必學・第 1～7 關 ＆ 第 9 關</h3>
+          <p>每關 3 題基本操作與白話觀念，只要答對 2 題（達 66 分）即過關！全數 8 關通過立即解鎖進階挑戰區。</p>
+        </div>
+        <div id="basicTierProgressBadge" class="tier-progress-badge">進度：0 / 8 關</div>
+      </div>
+      <div id="basicStagesGrid" class="stages-grid"></div>
+
+      <!-- 進階挑戰區（12 關：第 8 關 ＋ 第 10~20 關） -->
+      <div class="tier-section-header tier-advanced">
+        <div class="tier-header-left">
+          <span class="tier-pill advanced">🔵 進階挑戰區（12 關）</span>
+          <h3>進階應用與跨分頁函數・第 8 關 ＆ 第 10～20 關</h3>
+          <p>包含 F4 鎖定、紅字標記、篩選排序、三大圖表與 5 大進階函數（同樣每關 3 題基本題＋積木輔助）。</p>
+        </div>
+        <div id="advancedTierStatusBadge" class="tier-progress-badge locked">🔒 初階 8 關達 66 分解鎖</div>
+      </div>
+      <div id="advancedLockBanner" class="tier-lock-banner hidden">
+        <i class="fa-solid fa-lock"></i>
+        <span id="advancedLockBannerText">請先通過上方「初階入門 8 關（每關達 66 分以上）」，即可開啟進階 12 關挑戰！</span>
+      </div>
+      <div id="advancedStagesGrid" class="stages-grid"></div>
     </section>
 
     <!-- 畫面 3：關卡作答畫面 -->
@@ -168,12 +194,12 @@
         <div class="topbar-unit-info">
           <span id="activeStageBadge" class="stage-num-pill">第 1 關</span>
           <span id="activeStageTitle" class="active-unit-name">關卡名稱</span>
-          <span id="questionProgressText" class="active-progress-text">第 1 / 5 題</span>
+          <span id="questionProgressText" class="active-progress-text">第 1 / 3 題</span>
         </div>
 
         <div class="topbar-status-hud">
-          <span class="hud-item" title="每關 5 題共用最高 2 次單題重測額度，重測答對得 10 分">
-            <i class="fa-solid fa-rotate-right text-warning"></i> 重測額度：<strong id="hudRetriesLeft">2</strong> / 2
+          <span class="hud-item" title="每關皆有 2 次完整機會（含重測 1 次），原始分數不變取最高分">
+            <i class="fa-solid fa-rotate-right text-warning"></i> 第 <strong id="hudAttemptNum">1</strong> / 2 次
           </span>
           <span class="hud-item">
             <i class="fa-solid fa-star text-success"></i> 得分：<strong id="liveScoreDisplay" style="color:var(--emerald-glow);">0</strong> / 100
@@ -184,7 +210,7 @@
           <button class="btn-ref-inline" onclick="openReferenceModal()" title="開啟官方學生成績單驗收對照板">
             <i class="fa-solid fa-table"></i> 查成績單
           </button>
-          <button class="btn-quit" onclick="confirmExitStage()" title="放棄本次作答返回大廳">
+          <button class="btn-quit" onclick="confirmExitStage()" title="離開返回大廳">
             <i class="fa-solid fa-xmark"></i> 離開
           </button>
         </div>
@@ -192,16 +218,16 @@
 
       <!-- 關卡進度條 -->
       <div class="progress-bar-track">
-        <div id="progressBarFill" class="progress-bar-fill" style="width: 20%;"></div>
+        <div id="progressBarFill" class="progress-bar-fill" style="width: 33%;"></div>
       </div>
 
-      <!-- 50 秒倒數計時條（時間剩一半 25 秒解鎖提示） -->
+      <!-- 60 秒倒數計時條（免費提示隨時可用，剩餘 30 秒開放參考解答減半得分） -->
       <div class="question-timer-bar-wrap">
         <div class="timer-info-row">
           <span id="timerDifficultyLabel" class="timer-label">
-            <i class="fa-solid fa-stopwatch"></i> 限時作答：50 秒（剩餘 25 秒開放提示）
+            <i class="fa-solid fa-stopwatch"></i> 限時作答：60 秒（免費小提示隨時看・剩 30 秒開放看解答得 17 分）
           </span>
-          <span id="questionTimerText" class="timer-countdown">50s</span>
+          <span id="questionTimerText" class="timer-countdown">60s</span>
         </div>
         <div class="timer-progress-track">
           <div id="questionTimerBar" class="timer-progress-fill" style="width: 100%;"></div>
@@ -262,7 +288,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
           <div>
             <h2 class="section-title"><i class="fa-solid fa-user-shield"></i> 教師即時監控與題庫中心（已記住登入狀態）</h2>
-            <p class="section-desc">逐題即時寫入 Cloudflare KV（防覆寫排程佇列）＋ 直連單生即時拉取（零 60 秒快取延遲）；可隨時切換查看全部 20 關 100 題題目與解答。</p>
+            <p class="section-desc">逐題即時寫入 Cloudflare KV（防覆寫排程佇列）＋ 直連單生即時拉取（零 60 秒快取延遲）；可隨時切換查看全部 20 關 60 題精選基本題與標準解答。</p>
           </div>
           <span id="adminLastSyncText" style="font-size:0.8rem;font-weight:700;color:var(--cyan-glow);">尚未同步</span>
         </div>
@@ -273,7 +299,7 @@
             📊 學生即時成績與紀錄監控
           </button>
           <button type="button" class="ref-tab-btn" id="adminTabQuestions" onclick="switchAdminTab('questions')">
-            📚 全 20 關・100 題完整題目與標準解答預覽
+            📚 全 20 關・60 題基本題與標準解答預覽
           </button>
         </div>
 
@@ -311,23 +337,23 @@
           </div>
         </div>
 
-        <!-- 分頁 B：全 20 關 100 題題庫與解答即時檢視 -->
+        <!-- 分頁 B：全 20 關 60 題基本題庫與解答即時檢視 -->
         <div id="adminQuestionsPanel" class="hidden">
           <div class="admin-filter-row">
             <select id="adminQStageFilter" class="toolbar-select" style="max-width:260px;" onchange="renderAdminQuestionBank()">
-              <option value="">全部 20 關（100 題）</option>
+              <option value="">全部 20 關（60 題）</option>
             </select>
             <select id="adminQTypeFilter" class="toolbar-select" style="max-width:190px;" onchange="renderAdminQuestionBank()">
               <option value="">全部題型</option>
               <option value="sheet_click">試算表實際操作</option>
-              <option value="sheet_formula">試算表公式實作</option>
+              <option value="sheet_formula">試算表公式積木</option>
+              <option value="mcq">直覺觀念單選</option>
               <option value="chart_lab">圖表實戰實驗室</option>
-              <option value="fill_blank">關鍵數據／指令填空</option>
               <option value="drag_match">拖曳配對挑戰</option>
               <option value="order">操作步驟排列</option>
             </select>
             <input type="text" id="adminQSearchInput" class="form-control" style="max-width:250px;" placeholder="搜尋題目、公式、解答關鍵字..." oninput="renderAdminQuestionBank()">
-            <span id="adminQCountBadge" style="margin-left:auto;font-size:0.84rem;font-weight:800;color:var(--cyan-glow);align-self:center;">共 100 題</span>
+            <span id="adminQCountBadge" style="margin-left:auto;font-size:0.84rem;font-weight:800;color:var(--cyan-glow);align-self:center;">共 60 題</span>
           </div>
           <div id="adminQuestionBankList" class="admin-qbank-list"></div>
         </div>
@@ -409,7 +435,7 @@
   </div>
 
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.9.0"></script>
-  <script src="sheets-app.js?v=1.9.0"></script>
+  <script src="sheets-data.js?v=2.0.0"></script>
+  <script src="sheets-app.js?v=2.0.0"></script>
 </body>
 </html>

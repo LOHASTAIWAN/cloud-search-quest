@@ -1937,6 +1937,219 @@ body[data-theme="fresh"] .ref-tips-bar code { background: #ffffff; color: #b4530
 }
 
 @media (max-width: 860px) {
-  .match-container, .chart-lab-wrap, .form-row-2 { grid-template-columns: 1fr; }
+  .match-container, .chart-lab-wrap, .form-row-2, .mcq-grid { grid-template-columns: 1fr; }
   .result-matrix-grid { grid-template-columns: repeat(3, 1fr); }
+}
+
+/* ============================================================================
+   v2.0 初進階分流大廳、操作引導條、直覺四選一卡片、免費提示鈕
+   ============================================================================ */
+.tier-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  margin: 18px 0 12px;
+  border: 1.5px solid var(--border-glow);
+}
+.tier-section-header.tier-basic {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(56, 189, 248, 0.08));
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.tier-section-header.tier-advanced {
+  margin-top: 28px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.14), rgba(139, 92, 246, 0.1));
+  border-color: rgba(99, 102, 241, 0.45);
+}
+.tier-header-left h3 {
+  font-size: 1.08rem;
+  font-weight: 900;
+  margin: 4px 0 2px;
+}
+.tier-header-left p {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  margin: 0;
+}
+.tier-pill {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 900;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.tier-pill.basic { background: rgba(16, 185, 129, 0.22); color: #059669; }
+.tier-pill.advanced { background: rgba(99, 102, 241, 0.22); color: #6366f1; }
+
+.tier-progress-badge {
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  font-weight: 900;
+  background: rgba(16, 185, 129, 0.18);
+  color: #059669;
+  border: 1.5px solid rgba(16, 185, 129, 0.4);
+  white-space: nowrap;
+}
+.tier-progress-badge.locked {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.tier-lock-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1.5px dashed rgba(245, 158, 11, 0.55);
+  color: #b45309;
+  font-size: 0.88rem;
+  font-weight: 800;
+}
+
+.stage-card.tier-locked {
+  opacity: 0.68;
+  filter: grayscale(0.25);
+}
+.stage-card.tier-locked .start-stage-btn {
+  background: rgba(148, 163, 184, 0.28);
+  color: var(--text-muted);
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* 題目操作小步引導條 */
+.howto-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  margin-bottom: 12px;
+  background: rgba(14, 165, 233, 0.12);
+  border-left: 4px solid var(--cyan-glow);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+body[data-theme="fresh"] .howto-strip {
+  background: #e0f2fe;
+  color: #0c4a6e;
+  border-left-color: #0284c7;
+}
+
+/* 直覺觀念四選一 (mcq) */
+.mcq-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.mcq-option-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 16px;
+  border-radius: 14px;
+  border: 2px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.88);
+  color: var(--text-main);
+  font-size: 0.96rem;
+  font-weight: 800;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.16s ease;
+}
+.mcq-option-btn:hover:not(:disabled) {
+  border-color: var(--emerald-glow);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.18);
+}
+.mcq-option-btn.mcq-correct {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.22);
+}
+.mcq-option-btn.mcq-wrong {
+  border-color: #f43f5e;
+  background: rgba(244, 63, 94, 0.18);
+}
+.mcq-letter {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: rgba(56, 189, 248, 0.2);
+  color: var(--cyan-glow);
+  font-weight: 900;
+  font-size: 0.9rem;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+body[data-theme="fresh"] .mcq-option-btn {
+  background: #ffffff;
+  color: #3b2d22;
+  border-color: #e6d8c8;
+  box-shadow: 0 2px 6px rgba(92, 69, 50, 0.06);
+}
+body[data-theme="fresh"] .mcq-option-btn:hover:not(:disabled) {
+  border-color: #059669;
+  background: #ecfdf5;
+}
+body[data-theme="fresh"] .mcq-option-btn.mcq-correct {
+  background: #dcfce7;
+  border-color: #10b981;
+  color: #065f46;
+}
+body[data-theme="fresh"] .mcq-option-btn.mcq-wrong {
+  background: #fee2e2;
+  border-color: #f43f5e;
+  color: #991b1b;
+}
+body[data-theme="fresh"] .mcq-letter {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+/* 免費白話提示按鈕 */
+.hint-free-btn {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1.5px solid rgba(16, 185, 129, 0.5);
+  color: #059669;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.16s;
+}
+.hint-free-btn:hover {
+  background: rgba(16, 185, 129, 0.24);
+  transform: translateY(-1px);
+}
+.free-hint-box {
+  margin-top: 10px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1.5px solid rgba(16, 185, 129, 0.4);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+body[data-theme="fresh"] .free-hint-box {
+  background: #ecfdf5;
+  color: #065f46;
+}
+.result-matrix-grid {
+  grid-template-columns: repeat(3, 1fr);
 }
