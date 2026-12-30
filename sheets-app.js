@@ -6,6 +6,7 @@
 // ============================================================================
 
 const MAX_STAGE_ATTEMPTS = 1; // 嚴格單次測驗：每關只能測驗一次（雲端跨機同步鎖定）
+const MAX_STAGE_RETRIES = 2;  // 每關 5 題共用最高 2 次單題重測額度（重測答對得一半 10 分）
 const DEFAULT_QUESTION_SECONDS = 50; // 每題預設 50 秒（剩一半 25 秒時解鎖提示答案）
 const STORAGE_KEY_RECORDS = 'SHEETMASTER_RECORDS_V1';
 const STORAGE_KEY_SESSION = 'SHEETMASTER_SESSION_V1';
@@ -54,6 +55,9 @@ const appState = {
   maxCombo: 0,
   isAnswered: false,
   usedHint: false,
+  isRetryAttempt: false,
+  stageRetriesLeft: MAX_STAGE_RETRIES,
+  pendingFailSummary: '',
   stageStartTime: 0,
   stageResults: [],
   currentAttemptNum: 1,
@@ -184,6 +188,9 @@ function showScreen(screenId) {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== screenId);
   });
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle('quiz-mode', screenId === 'quizScreen');
+  }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -808,12 +815,14 @@ window.startStage = async function(stageIdx) {
   appState.liveScore = 0;
   appState.combo = 0;
   appState.maxCombo = 0;
+  appState.stageRetriesLeft = MAX_STAGE_RETRIES;
+  appState.isRetryAttempt = false;
   appState.stageStartTime = Date.now();
   appState.stageResults = [];
 
   sfx.click();
   showScreen('quizScreen');
-  renderQuestion();
+  renderQuestion(false);
 };
 
 window.confirmExitStage = function() {
@@ -905,20 +914,51 @@ function startTimer(durationSec = DEFAULT_QUESTION_SECONDS, isHard = false) {
   }, 1000);
 }
 
+function recordStageQuestionResult(entry) {
+  const idx = appState.stageResults.findIndex(r => r.qId === entry.qId);
+  if (idx >= 0) appState.stageResults[idx] = entry;
+  else appState.stageResults.push(entry);
+}
+
 function handleTimeout(q) {
   if (appState.isAnswered) return;
   appState.isAnswered = true;
   appState.combo = 0;
   sfx.wrong();
-  appState.stageResults.push({ qId: q.id, type: q.type, correct: false, score: 0, usedHint: appState.usedHint, timeout: true });
+  appState.pendingFailSummary = '作答逾時';
   updateQuizHud();
 
   const fb = document.getElementById('feedbackArea');
   fb.className = 'feedback-box error-feedback';
   fb.classList.remove('hidden');
+
+  if (appState.stageRetriesLeft > 0) {
+    // 尚有本關重測額度：暫不暴雷解答，提供「重測本題（答對得 10 分）」或「放棄重測看解答」
+    fb.innerHTML = `
+      <div class="feedback-header">
+        <span>⏰ 作答時間到（限時 ${q.timeLimit || DEFAULT_QUESTION_SECONDS} 秒）！還沒通過喔</span>
+      </div>
+      <div style="font-size:0.9rem;margin-top:4px;">
+        你目前還有 <strong style="color:var(--amber-glow);">${appState.stageRetriesLeft} / ${MAX_STAGE_RETRIES} 次</strong>本關重測額度！重測並答對可獲得一半得分（<strong>+10 分＋小獎勵</strong>）。
+      </div>
+      <div class="retry-action-row">
+        <button class="retry-q-btn" onclick="retryCurrentQuestion()">
+          <i class="fa-solid fa-rotate-right"></i> 使用重測額度再測本題（剩 ${appState.stageRetriesLeft} 次・答對 +10 分）
+        </button>
+        <button class="secondary-btn" onclick="revealAnswerAndFinalizeFail(true)">
+          📖 放棄重測，查看解答並前進下一題（0 分）
+        </button>
+      </div>
+    `;
+    fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  // 重測額度已用畢：直接揭曉解答並 5 秒後自動前進下一題
+  recordStageQuestionResult({ qId: q.id, type: q.type, correct: false, score: 0, usedHint: appState.usedHint, retried: appState.isRetryAttempt, timeout: true });
   fb.innerHTML = `
     <div class="feedback-header">
-      <span>⏰ 作答時間到（限時 ${q.timeLimit} 秒）！本題 0 分</span>
+      <span>⏰ 作答時間到（限時 ${q.timeLimit || DEFAULT_QUESTION_SECONDS} 秒）！本題 0 分（本關重測額度已用畢）</span>
     </div>
     <div><strong>正確解答：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
     <div class="explanation-content"><strong>【觀念解析】：</strong>${escapeHtml(q.explanation)}</div>
@@ -934,6 +974,48 @@ function handleTimeout(q) {
   }, 1000);
   fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
+
+window.retryCurrentQuestion = function() {
+  if (appState.stageRetriesLeft <= 0) {
+    showToast('本關 2 次重測額度已用完！');
+    return;
+  }
+  stopTimers();
+  appState.stageRetriesLeft--;
+  appState.isRetryAttempt = true;
+  sfx.click();
+  showToast(`🔄 已使用 1 次重測額度（本關剩餘 ${appState.stageRetriesLeft} 次），重測答對可得 10 分！`);
+  renderQuestion(true);
+};
+
+window.revealAnswerAndFinalizeFail = function(wasTimeout = false) {
+  stopTimers();
+  const q = appState.activeQuestions[appState.activeQIdx];
+  if (!q) return;
+  recordStageQuestionResult({
+    qId: q.id,
+    type: q.type,
+    correct: false,
+    score: 0,
+    usedHint: appState.usedHint,
+    retried: appState.isRetryAttempt,
+    timeout: !!wasTimeout
+  });
+  const fb = document.getElementById('feedbackArea');
+  if (!fb) return;
+  fb.className = 'feedback-box error-feedback';
+  fb.classList.remove('hidden');
+  fb.innerHTML = `
+    <div class="feedback-header">
+      <span>${wasTimeout ? '⏰ 本題逾時（0 分）' : '❌ 本題未通過（0 分）'}</span>
+      <span style="font-size:0.82rem;">你的操作：<code>${escapeHtml(appState.pendingFailSummary || '未通過')}</code></span>
+    </div>
+    <div><strong>正確做法：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
+    <div class="explanation-content"><strong>【實戰解析】：</strong>${escapeHtml(q.explanation)}</div>
+    <button class="next-q-btn" onclick="nextQuestion()">${appState.activeQIdx < 4 ? '記起來了，下一題 ➔' : '查看本關結算報告 🏆'}</button>
+  `;
+  fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+};
 
 // ============================================================================
 // 7. 題目渲染引擎（6 種多元實作互動題型）
@@ -957,16 +1039,19 @@ function updateQuizHud() {
   document.getElementById('questionProgressText').textContent = `第 ${appState.activeQIdx + 1} / ${appState.activeQuestions.length} 題`;
   const hudAtt = document.getElementById('hudAttemptNum');
   if (hudAtt) hudAtt.textContent = appState.currentAttemptNum;
+  const hudRet = document.getElementById('hudRetriesLeft');
+  if (hudRet) hudRet.textContent = appState.stageRetriesLeft;
   document.getElementById('liveScoreDisplay').textContent = appState.liveScore;
   document.getElementById('comboDisplay').textContent = appState.combo;
   const pct = ((appState.activeQIdx + 1) / appState.activeQuestions.length) * 100;
   document.getElementById('progressBarFill').style.width = `${pct}%`;
 }
 
-function renderQuestion() {
+function renderQuestion(isRetry = false) {
   stopTimers();
   appState.isAnswered = false;
   appState.usedHint = false;
+  appState.isRetryAttempt = !!isRetry;
   const q = appState.activeQuestions[appState.activeQIdx];
   const isHard = q.difficulty === 'hard';
 
@@ -981,7 +1066,12 @@ function renderQuestion() {
       <span class="q-diff-badge ${isHard ? 'diff-hard' : 'diff-easy'}">
         ${isHard ? `🔥 進階實作（${timeLimit} 秒）` : `⚡ 基礎核心（${timeLimit} 秒）`}
       </span>
-      <span style="font-size:0.78rem;color:var(--text-muted);margin-left:auto;">無提示答對 +20 分🫧愛心泡泡獎勵｜剩一半時間可看提示（減半 +10 分）</span>
+      ${appState.isRetryAttempt ? `<span class="q-diff-badge diff-retry">🔄 重測挑戰中（答對得一半 10 分）</span>` : ''}
+      <span style="font-size:0.76rem;color:var(--text-muted);margin-left:auto;">
+        ${appState.isRetryAttempt
+          ? '重測答對 +10 分🌟小獎勵'
+          : '直接答對 +20 分🫧愛心泡泡｜看提示/重測答對 +10 分🌟小獎勵'}
+      </span>
     </div>
     <div class="scenario-box">
       <div class="scenario-title">📌 課堂實作情境：</div>
@@ -1946,36 +2036,42 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
   stopTimers();
   appState.isAnswered = true;
 
-  const earned = isCorrect ? (appState.usedHint ? 10 : 20) : 0;
+  const isHalfScore = appState.usedHint || appState.isRetryAttempt;
+  const earned = isCorrect ? (isHalfScore ? 10 : 20) : 0;
+
   if (isCorrect) {
     const isHard = q.difficulty === 'hard';
     appState.combo++;
     if (appState.combo > appState.maxCombo) appState.maxCombo = appState.combo;
     appState.liveScore += earned;
 
-    if (!appState.usedHint) {
-      // 直接答對不看提示：專屬「🫧💖 愛心泡泡動畫＋綵帶鼓勵」獎勵！
+    if (!isHalfScore) {
+      // 直接答對不看提示且首次過關 (+20 分)：專屬「🫧💖 愛心泡泡動畫＋綵帶鼓勵」大獎勵！
       if (isHard) sfx.correctHard();
       else sfx.correct();
       triggerQuestionCelebration(q, earned, appState.combo);
     } else {
-      // 使用提示答對：得分減半 (+10 分)，給予清爽提示音，不觸發愛心泡泡專屬獎勵
-      sfx.tone(523.25, 0.1, 'triangle', 0.11, 0);
-      sfx.tone(659.25, 0.14, 'triangle', 0.11, 0.09);
+      // 看提示答對 (+10 分) 或重測答對 (+10 分)：專屬「🌟 暖心小獎勵動畫」！
+      sfx.tone(523.25, 0.1, 'triangle', 0.12, 0);
+      sfx.tone(659.25, 0.1, 'triangle', 0.12, 0.08);
+      sfx.tone(783.99, 0.14, 'sine', 0.11, 0.16);
+      triggerMiniReward(q, earned, appState.isRetryAttempt);
     }
+
+    recordStageQuestionResult({
+      qId: q.id,
+      type: q.type,
+      correct: true,
+      score: earned,
+      usedHint: appState.usedHint,
+      retried: appState.isRetryAttempt,
+      timeout: false
+    });
   } else {
     sfx.wrong();
     appState.combo = 0;
+    appState.pendingFailSummary = userSummary;
   }
-
-  appState.stageResults.push({
-    qId: q.id,
-    type: q.type,
-    correct: isCorrect,
-    score: earned,
-    usedHint: appState.usedHint,
-    timeout: false
-  });
 
   // 逐題即時落盤並排程同步最新累積得分至雲端（教師示範模式不寫入學生雲端資料庫）
   if (appState.currentStudent && !appState.currentStudent.isTeacherDemo) {
@@ -2009,22 +2105,53 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
 
   if (isCorrect) {
     fb.className = 'feedback-box success-feedback';
+    const headerMsg = !isHalfScore
+      ? `🫧💖 無提示直接答對！+${earned} 分（獲得愛心泡泡獎勵！）`
+      : appState.isRetryAttempt
+      ? `🌟 重測挑戰成功！+${earned} 分小獎勵 <small>(重測得分減半)</small>`
+      : `🌟 參考提示答對！+${earned} 分小獎勵 <small>(提示得分減半)</small>`;
     fb.innerHTML = `
       <div class="feedback-header">
-        <span>${appState.usedHint
-          ? `✅ 參考提示完成！+${earned} 分 <small>(提示得分減半)</small>`
-          : `🫧💖 無提示直接答對！+${earned} 分（獲得愛心泡泡獎勵！）`
-        }</span>
+        <span>${headerMsg}</span>
         ${appState.combo >= 2 ? `<span style="color:#fbbf24;">🔥 連擊 x${appState.combo}！</span>` : ''}
       </div>
       <div class="explanation-content"><strong>【實戰解析】：</strong>${escapeHtml(q.explanation)}</div>
       <button class="next-q-btn" onclick="nextQuestion()">${appState.activeQIdx < 4 ? '前往下一題 ➔' : '查看本關結算報告 🏆'}</button>
     `;
+  } else if (!isGiveUp && appState.stageRetriesLeft > 0) {
+    // 答錯且尚有本關重測額度：提供重測本題（答對得 10 分）或放棄查看解答
+    fb.className = 'feedback-box error-feedback';
+    fb.innerHTML = `
+      <div class="feedback-header">
+        <span>❌ 這次還沒通過喔！你的操作：<code>${escapeHtml(userSummary)}</code></span>
+      </div>
+      <div style="font-size:0.9rem;margin-top:4px;">
+        本關還剩 <strong style="color:var(--amber-glow);">${appState.stageRetriesLeft} / ${MAX_STAGE_RETRIES} 次</strong>單題重測額度！想再試一次嗎？（重測答對得分減半 <strong>+10 分＋小獎勵</strong>）
+      </div>
+      <div class="retry-action-row">
+        <button class="retry-q-btn" onclick="retryCurrentQuestion()">
+          <i class="fa-solid fa-rotate-right"></i> 使用重測額度再測本題（剩 ${appState.stageRetriesLeft} 次・答對 +10 分）
+        </button>
+        <button class="secondary-btn" onclick="revealAnswerAndFinalizeFail(false)">
+          📖 放棄重測，查看解答並前進下一題（0 分）
+        </button>
+      </div>
+    `;
   } else {
+    // 放棄跳過或重測額度已用畢：直接記錄 0 分並顯示完整解答
+    recordStageQuestionResult({
+      qId: q.id,
+      type: q.type,
+      correct: false,
+      score: 0,
+      usedHint: appState.usedHint,
+      retried: appState.isRetryAttempt,
+      timeout: false
+    });
     fb.className = `feedback-box ${isGiveUp ? 'info-feedback' : 'error-feedback'}`;
     fb.innerHTML = `
       <div class="feedback-header">
-        <span>${isGiveUp ? '📖 已顯示解答（0 分）' : '❌ 操作有誤喔！（0 分）'}</span>
+        <span>${isGiveUp ? '📖 已顯示解答（0 分）' : '❌ 操作有誤喔！（0 分・本關重測額度已用畢）'}</span>
         <span style="font-size:0.82rem;">你的操作：<code>${escapeHtml(userSummary)}</code></span>
       </div>
       <div><strong>正確做法：</strong> <span class="highlight-ans">${escapeHtml(q.answer)}</span></div>
@@ -2039,7 +2166,7 @@ window.nextQuestion = function() {
   stopTimers();
   if (appState.activeQIdx + 1 < appState.activeQuestions.length) {
     appState.activeQIdx++;
-    renderQuestion();
+    renderQuestion(false);
   } else {
     concludeStage();
   }
@@ -2084,8 +2211,8 @@ function concludeStage() {
 
   document.getElementById('resultStageTitle').textContent = `第 ${stage.stageNum} 關：${stage.title}`;
   const matrixHtml = appState.stageResults.map((r, i) => {
-    const cls = r.correct ? (r.usedHint ? 'hint' : 'ok') : 'fail';
-    const tag = r.correct ? (r.usedHint ? '提示對' : '全對') : (r.timeout ? '逾時' : '錯誤');
+    const cls = r.correct ? ((r.usedHint || r.retried) ? 'hint' : 'ok') : 'fail';
+    const tag = r.correct ? (r.retried ? '重測對' : (r.usedHint ? '提示對' : '直破全對')) : (r.timeout ? '逾時' : '未通過');
     return `<div class="matrix-card ${cls}">
       <div style="font-size:0.74rem;color:var(--text-muted);">第 ${i + 1} 題</div>
       <div style="font-size:1.1rem;font-weight:900;margin:2px 0;">+${r.score}</div>
@@ -2860,6 +2987,78 @@ function showCelebrationCard({ tierClass, pillText, emoji, headline, sub, heartC
     overlay.classList.add('hidden');
     overlay.innerHTML = '';
   }, 2250);
+}
+
+function triggerMiniReward(q, earnedPts, isRetry = false) {
+  const miniPool = isRetry
+    ? [
+        { emoji: '🌟💪✨', headline: '重測突破成功！', sub: '越挫越勇不放棄，獲得 +10 分暖心星光小獎勵！' },
+        { emoji: '👏🌱⭐', headline: '太棒了！重測過關！', sub: '修正錯誤就是進步的開始，送上閃耀小星星！' }
+      ]
+    : [
+        { emoji: '🌟💡✨', headline: '善用提示成功解題！', sub: '看懂思路自己操作到位，獲得 +10 分星光小獎勵！' },
+        { emoji: '🌱⭐👏', headline: '學起來了！答對 +10 分！', sub: '下一題挑戰不看提示，解鎖滿分愛心泡泡大獎！' }
+      ];
+  const pick = miniPool[Math.floor(Math.random() * miniPool.length)];
+  showCelebrationCard({
+    tierClass: 'celebrate-mini',
+    pillText: isRetry ? `🌟 重測成功小獎勵 +${earnedPts} 分` : `🌟 提示解題小獎勵 +${earnedPts} 分`,
+    emoji: pick.emoji,
+    headline: pick.headline,
+    sub: pick.sub,
+    heartCount: 4
+  });
+  launchMiniStarReward();
+}
+
+function launchMiniStarReward() {
+  const canvas = document.getElementById('confettiCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+
+  const palette = ['#fbbf24', '#fde047', '#34d399', '#38bdf8', '#fb923c'];
+  const stars = [];
+  for (let i = 0; i < 28; i++) {
+    const ang = (Math.PI * 2 * i) / 28 + (Math.random() - 0.5) * 0.25;
+    const spd = 2.2 + Math.random() * 3.8;
+    stars.push({
+      x: canvas.width * 0.5 + (Math.random() - 0.5) * 160,
+      y: canvas.height * 0.55 + (Math.random() - 0.5) * 60,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 1.8,
+      size: 6 + Math.random() * 6,
+      rot: Math.random() * Math.PI,
+      vrot: (Math.random() - 0.5) * 0.16,
+      color: palette[i % palette.length],
+      alpha: 1
+    });
+  }
+  function step() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    let alive = false;
+    stars.forEach(p => {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.06;
+      p.rot += p.vrot;
+      p.alpha -= 0.022;
+      if (p.alpha > 0) {
+        alive = true;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, p.alpha);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        drawStarShape(ctx, p.size);
+        ctx.restore();
+      }
+    });
+    if (alive) requestAnimationFrame(step);
+    else ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  requestAnimationFrame(step);
 }
 
 function triggerQuestionCelebration(q, earnedPts, combo) {

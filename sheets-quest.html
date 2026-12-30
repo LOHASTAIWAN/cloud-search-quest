@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="sheets-style.css?v=1.8.0">
+  <link rel="stylesheet" href="sheets-style.css?v=1.9.0">
 </head>
 <body data-theme="fresh">
   <canvas id="confettiCanvas"></canvas>
@@ -67,7 +67,7 @@
 
         <!-- 右上方版本與更新時間戳記（全域規範強制要求） -->
         <div class="web-version-badge" title="版本號與發布時間">
-          v1.8 | 2026-12-28 15:40
+          v1.9 | 2026-12-30 08:00
         </div>
       </div>
     </div>
@@ -146,11 +146,11 @@
           </div>
           <div class="stat-pill">
             <span class="stat-k">限時與提示</span>
-            <strong class="stat-v">每題 50 秒（剩 25 秒開放提示・減半計分）</strong>
+            <strong class="stat-v">每題 50 秒（剩 25 秒開放提示・減半得 10 分）</strong>
           </div>
           <div class="stat-pill stat-pill-warn">
-            <span class="stat-k">測驗規則</span>
-            <strong class="stat-v">每關限測驗 1 次（雲端鎖定）</strong>
+            <span class="stat-k">測驗與重測</span>
+            <strong class="stat-v">每關限測 1 次｜每關 5 題享 2 次重測額度（過關得 10 分）</strong>
           </div>
           <button class="secondary-btn" onclick="copyOverallReceipt()">
             <i class="fa-solid fa-copy"></i> 複製 20 關總成績憑證
@@ -172,16 +172,16 @@
         </div>
 
         <div class="topbar-status-hud">
-          <span class="hud-item" title="每關僅有 1 次正式測驗機會，完賽即時同步雲端">
-            <i class="fa-solid fa-lock text-warning"></i> 正式測驗（<strong>僅限 1 次</strong>）
+          <span class="hud-item" title="每關 5 題共用最高 2 次單題重測額度，重測答對得 10 分">
+            <i class="fa-solid fa-rotate-right text-warning"></i> 重測額度：<strong id="hudRetriesLeft">2</strong> / 2
           </span>
           <span class="hud-item">
-            <i class="fa-solid fa-star text-success"></i> 目前得分：<strong id="liveScoreDisplay" style="color:var(--emerald-glow);">0</strong> / 100
+            <i class="fa-solid fa-star text-success"></i> 得分：<strong id="liveScoreDisplay" style="color:var(--emerald-glow);">0</strong> / 100
           </span>
           <span class="hud-item">
             <i class="fa-solid fa-fire text-orange"></i> 連擊：<strong id="comboDisplay">0</strong>
           </span>
-          <button class="btn-ref-inline" onclick="openReferenceModal()" title="開啟班級成績單驗收對照板">
+          <button class="btn-ref-inline" onclick="openReferenceModal()" title="開啟官方學生成績單驗收對照板">
             <i class="fa-solid fa-table"></i> 查成績單
           </button>
           <button class="btn-quit" onclick="confirmExitStage()" title="放棄本次作答返回大廳">
@@ -409,7 +409,7 @@
   </div>
 
   <!-- 載入題庫與核心引擎 -->
-  <script src="sheets-data.js?v=1.8.0"></script>
-  <script src="sheets-app.js?v=1.8.0"></script>
+  <script src="sheets-data.js?v=1.9.0"></script>
+  <script src="sheets-app.js?v=1.9.0"></script>
 </body>
 </html>
