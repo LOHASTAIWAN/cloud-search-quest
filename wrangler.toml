@@ -2,7 +2,13 @@ name = "cybercloud-backend"
 main = "worker.js"
 compatibility_date = "2024-01-01"
 
-# 學生與各題通過率持久化儲存 KV 命名空間 (已綁定至 lohas007@gmail.com 帳號)
+# 主持久化資料庫：Cloudflare D1 (SQLite APAC，免費額度每日 100,000 次寫入、500 萬次讀取、零 60 秒延遲)
+[[d1_databases]]
+binding = "SCORES_DB"
+database_name = "cybercloud-scores-db"
+database_id = "9bc626a9-e411-425d-832a-f4af01179074"
+
+# 既有歷史 KV 命名空間（保留唯讀合併，100% 保留原有 218+ 位學生成績不遺失）
 [[kv_namespaces]]
 binding = "SCORES_KV"
 id = "9d4a15ee1ea44ad5a24879643d9039df"

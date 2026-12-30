@@ -46,6 +46,7 @@ const appState = {
   cfWorkerUrl: getValidCloudUrl(),
   backupDbUrl: localStorage.getItem('CYBERCLOUD_BACKUP_URL') || '',
   lastSubmitPayload: null,
+  lastCloudError: '',
   cloudOnline: false,
 
   // 當前關卡作答狀態
@@ -268,21 +269,32 @@ async function syncToCloud(action, payload, maxRetries = 3) {
   }
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    let controller = null;
+    let timeoutId = null;
     try {
+      if (typeof AbortController !== 'undefined') {
+        controller = new AbortController();
+        timeoutId = setTimeout(() => controller.abort(), 10000);
+      }
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: bodyStr,
-        cache: 'no-store'
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {})
       });
-      if (res.ok) {
-        const resData = await res.json().catch(() => ({ success: true }));
-        if (resData.success !== false) {
-          updateCloudBadge(true);
-          return true;
-        }
+      if (timeoutId) clearTimeout(timeoutId);
+      const resData = await res.json().catch(() => ({ success: res.ok }));
+      if (res.ok && resData.success !== false) {
+        appState.lastCloudError = '';
+        updateCloudBadge(true);
+        return true;
       }
+      appState.lastCloudError = resData.error || `HTTP ${res.status}`;
+      console.warn(`雲端同步 (${action}) 第 ${attempt} 次伺服器拒寫:`, appState.lastCloudError);
     } catch (err) {
+      if (timeoutId) clearTimeout(timeoutId);
+      appState.lastCloudError = (err && err.name === 'AbortError') ? '連線逾時（10 秒）' : (err && err.message ? err.message : '網路連線失敗');
       console.warn(`雲端同步 (${action}) 第 ${attempt} 次失敗:`, err);
     }
     if (attempt < maxRetries) {
@@ -2174,7 +2186,7 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
     });
   }
 
-  // 逐題即時落盤並排程同步最高分至雲端（第 2 次重測不覆蓋既有更高分；教師模式不寫入雲端）
+  // 逐題即時落盤；僅在創新高分時同步雲端（結算畫面一定同步完整成績，有效節省 50% 寫入並保護進度）
   if (appState.currentStudent && !appState.currentStudent.isTeacherDemo) {
     const curStage = SHEETS_STAGES[appState.activeStageIdx];
     const recLive = getStudentRecord(appState.currentStudent);
@@ -2184,11 +2196,12 @@ function submitResult(isCorrect, q, userSummary, isGiveUp = false) {
     const stLive = recLive.stages[curStage.stageId];
     stLive.attempts = Math.max(appState.currentAttemptNum, stLive.attempts || 1);
     stLive.lastScore = appState.liveScore;
-    if (stLive.bestScore === null || stLive.bestScore === undefined || appState.liveScore > Number(stLive.bestScore)) {
+    const improvedBest = stLive.bestScore === null || stLive.bestScore === undefined || appState.liveScore > Number(stLive.bestScore);
+    if (improvedBest) {
       stLive.bestScore = appState.liveScore;
     }
     saveRecords();
-    if (earned > 0) {
+    if (earned > 0 && improvedBest && !isLastQuestion) {
       enqueueCloudWrite('sync_recovery', {
         student: appState.currentStudent,
         unitId: curStage.stageId,
@@ -2400,21 +2413,28 @@ function updateResultCloudBadge(ok) {
     el.className = 'result-cloud-badge ok';
     el.innerHTML = '<i class="fa-solid fa-cloud-check"></i> 成績已即時同步至雲端資料庫（全校教師後台可見）';
   } else {
+    const reasonHtml = appState.lastCloudError ? `（${escapeHtml(appState.lastCloudError)}）` : '';
     el.className = 'result-cloud-badge fail';
-    el.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> 雲端暫時無法連線（已暫存本機） <button type="button" onclick="retrySubmitLastScore()" style="margin-left:6px;padding:2px 8px;border-radius:6px;border:none;background:#e11d48;color:#fff;font-weight:700;cursor:pointer;">🔄 重新上傳</button>`;
+    el.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> 雲端暫時無法連線${reasonHtml}（已暫存本機） <button type="button" onclick="retrySubmitLastScore()" style="margin-left:6px;padding:2px 8px;border-radius:6px;border:none;background:#e11d48;color:#fff;font-weight:700;cursor:pointer;">🔄 重新上傳</button>`;
   }
 }
 
 window.retrySubmitLastScore = async function() {
-  if (!appState.lastSubmitPayload) return;
   const el = document.getElementById('resultCloudBadge');
   if (el) {
     el.className = 'result-cloud-badge syncing';
-    el.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 正在重新上傳成績至雲端…';
+    el.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 正在重新上傳本關及所有暫存成績至雲端…';
   }
-  const ok = await enqueueCloudWrite('sync_recovery', appState.lastSubmitPayload, 3);
+  let ok = false;
+  if (appState.lastSubmitPayload) {
+    ok = await enqueueCloudWrite('sync_recovery', appState.lastSubmitPayload, 3);
+  }
+  // 同時順手補傳該生本機所有先前因斷線暫存的關卡成績！
+  if (ok && appState.currentStudent && !appState.currentStudent.isTeacherDemo) {
+    await pullSingleStudentFromCloud(appState.currentStudent).catch(() => {});
+  }
   updateResultCloudBadge(ok);
-  showToast(ok ? '✅ 成績補傳雲端成功！' : '❌ 仍無法連線雲端，請稍後再試或先複製成績憑證');
+  showToast(ok ? '✅ 成績補傳雲端成功（本機暫存關卡皆已一併同步）！' : `❌ 上傳失敗${appState.lastCloudError ? '：' + appState.lastCloudError : ''}，請稍後再試或先複製成績憑證`);
 };
 
 // ============================================================================

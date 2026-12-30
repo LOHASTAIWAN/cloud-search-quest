@@ -1,12 +1,14 @@
 /**
- * CyberCloud 雲端神偷特工隊 - Cloudflare Worker 雲端後台資料庫 API (v4.0 分散式零衝突架構)
+ * CyberCloud 雲端神偷特工隊 & SheetMaster 試算表圖表闖關
+ * Cloudflare Worker 雲端後台資料庫 API (v5.0 D1+KV 雙引擎零上限即時架構)
  *
- * 架構特色：
- * 1. 每位學生獨立 Key (STU:<studentId>) + KV Metadata 秒速索引，徹底根除全班同時送出覆寫遺失 (Lost Update)！
- * 2. 登入日誌獨立 Key (LOG:<revTs>_<studentId>)，不互相蓋掉紀錄，單次 list 取得最新 100 筆。
- * 3. 題目通過率按單元分片 Key (QSTAT:<unitId>)，降低併發碰撞且僅耗 8 次讀取。
- * 4. 100% 向下相容並自動遷移整合舊總表 "CYBERCLOUD_MAIN_DB" 中的既有 141 筆學生成績。
- * 5. 加入 Cache-Control: no-store 確保教師後台每次同步都取得即時最新雲端資料。
+ * 架構升級亮點：
+ * 1. 主寫入引擎全面升級為 Cloudflare D1 (SQLite APAC)：
+ *    - 免費方案每日高達 100,000 次寫入（原 KV 僅 1,000 次/日 → 容量擴大 100 倍！）
+ *    - ACID 交易一致性＋零 60 秒快取延遲＋無 1024-byte Metadata 限制。
+ * 2. 既有 KV 歷史資料（218+ 位學生、CYBERCLOUD_MAIN_DB、LOG:*、QSTAT:*）保留唯讀無損合併，
+ *    零資料遺失，所有新寫入直進 D1，絕不再觸發 KV put() limit exceeded！
+ * 3. 100% 向下相容 CyberCloud (unit-1-1~2-5) 與 SheetMaster (S01~S20) 所有既有 API 動作。
  */
 
 const memoryDb = {
@@ -36,7 +38,25 @@ function corsHeaders() {
   };
 }
 
-// 壓縮並確保 KV Metadata 絕對不超過 1024 bytes 上限
+function safeJsonParse(raw, fallback) {
+  if (!raw) return fallback;
+  if (typeof raw === "object") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function utf8ByteLength(str) {
+  try {
+    return new TextEncoder().encode(str).length;
+  } catch (e) {
+    return str.length * 3;
+  }
+}
+
+// 備用 KV Metadata 壓縮器（嚴格以 UTF-8 bytes 計算，絕不超過 1024 bytes）
 function buildStudentMetadata(rec) {
   const meta = {
     class: rec.class || "",
@@ -48,29 +68,36 @@ function buildStudentMetadata(rec) {
     unitLastTime: rec.unitLastTime || {},
     lastUpdated: rec.lastUpdated || Date.now()
   };
-  let str = JSON.stringify(meta);
-  if (str.length <= 980) return meta;
-
-  // 若時間字串太長導致超過 980 bytes，先縮短時間為 "MM/DD HH:MM"
-  const shortTime = {};
-  Object.keys(meta.unitLastTime).forEach(k => {
-    const raw = String(meta.unitLastTime[k] || "");
-    const m = raw.match(/(\d+\/\d+)\s+(\d+:\d+)/);
-    shortTime[k] = m ? `${m[1]} ${m[2]}` : raw.slice(-11);
-  });
-  meta.unitLastTime = shortTime;
-  str = JSON.stringify(meta);
-  if (str.length <= 980) return meta;
-
+  if (utf8ByteLength(JSON.stringify(meta)) <= 980) return meta;
   delete meta.unitLastTime;
+  if (utf8ByteLength(JSON.stringify(meta)) <= 980) return meta;
+  delete meta.unitAttempts;
   return meta;
 }
 
-// 合併兩筆同一位學生的資料（取較高分、最大次數、聯集歷史）
+// 解析 D1 students 資料列為標準學生物件
+function parseD1StudentRow(row) {
+  if (!row) return null;
+  return {
+    class: row.class || "未知",
+    seat: Number(row.seat) || 0,
+    name: row.name || "未知",
+    studentId: String(row.student_id),
+    unitScores: safeJsonParse(row.unit_scores, {}),
+    unitAttempts: safeJsonParse(row.unit_attempts, {}),
+    unitLastTime: safeJsonParse(row.unit_last_time, {}),
+    unitHistory: safeJsonParse(row.unit_history, {}),
+    manualUnits: safeJsonParse(row.manual_units, {}),
+    lastUpdated: Number(row.last_updated) || 0
+  };
+}
+
+// 合併兩筆同一位學生的資料（kvBase 為歷史基底，d1Incoming 為最新主庫紀錄）
 function mergeTwoStudentRecords(baseRec, incomingRec) {
   if (!baseRec) return incomingRec;
   if (!incomingRec) return baseRec;
 
+  const manualMap = { ...(baseRec.manualUnits || {}), ...(incomingRec.manualUnits || {}) };
   const merged = {
     class: incomingRec.class || baseRec.class || "未知",
     seat: incomingRec.seat || baseRec.seat || 0,
@@ -80,15 +107,19 @@ function mergeTwoStudentRecords(baseRec, incomingRec) {
     unitAttempts: { ...(baseRec.unitAttempts || {}) },
     unitLastTime: { ...(baseRec.unitLastTime || {}) },
     unitHistory: { ...(baseRec.unitHistory || {}) },
+    manualUnits: manualMap,
     lastUpdated: Math.max(baseRec.lastUpdated || 0, incomingRec.lastUpdated || 0)
   };
 
   if (incomingRec.unitScores) {
     Object.keys(incomingRec.unitScores).forEach(uId => {
       const bVal = merged.unitScores[uId];
-      const iVal = incomingRec.unitScores[uId];
-      if (bVal === undefined || Number(iVal) > Number(bVal)) {
-        merged.unitScores[uId] = Number(iVal);
+      const iVal = Number(incomingRec.unitScores[uId]);
+      // 若該單元經教師手動調分，以最新主庫值為準；否則取較高分
+      if (incomingRec.manualUnits && incomingRec.manualUnits[uId]) {
+        merged.unitScores[uId] = iVal;
+      } else if (bVal === undefined || iVal > Number(bVal)) {
+        merged.unitScores[uId] = iVal;
       }
     });
   }
@@ -117,35 +148,81 @@ function mergeTwoStudentRecords(baseRec, incomingRec) {
   return merged;
 }
 
-// 讀取單一學生記錄（優先 STU:<id>，並合併舊總檔歷史以免遺漏舊分數）
+// 讀取單一學生記錄（D1 主庫 ＋ KV 歷史唯讀無損合併）
 async function getSingleStudent(env, sId, legacyDbCache = null) {
-  if (!(env && env.SCORES_KV)) {
-    return memoryDb.studentScores[sId] || null;
-  }
-  let rec = null;
-  try {
-    const raw = await env.SCORES_KV.get(`STU:${sId}`);
-    if (raw) rec = JSON.parse(raw);
-  } catch (e) {}
+  let d1Rec = null;
+  let kvRec = null;
 
-  // 若尚未遷移過舊總檔，讀一次舊總檔確保既有分數合併進去
-  if (!rec) {
+  if (env && env.SCORES_DB) {
     try {
-      const leg = legacyDbCache || JSON.parse((await env.SCORES_KV.get("CYBERCLOUD_MAIN_DB")) || "{}");
-      if (leg && leg.studentScores && leg.studentScores[sId]) {
-        rec = leg.studentScores[sId];
-      }
+      const row = await env.SCORES_DB.prepare(
+        "SELECT * FROM students WHERE student_id = ?"
+      ).bind(sId).first();
+      if (row) d1Rec = parseD1StudentRow(row);
     } catch (e) {}
   }
-  return rec;
+
+  if (env && env.SCORES_KV) {
+    try {
+      const raw = await env.SCORES_KV.get(`STU:${sId}`);
+      if (raw) kvRec = safeJsonParse(raw, null);
+    } catch (e) {}
+
+    if (!kvRec && !d1Rec) {
+      try {
+        const leg = legacyDbCache || safeJsonParse(await env.SCORES_KV.get("CYBERCLOUD_MAIN_DB"), {});
+        if (leg && leg.studentScores && leg.studentScores[sId]) {
+          kvRec = leg.studentScores[sId];
+        }
+      } catch (e) {}
+    }
+  }
+
+  if (!d1Rec && !kvRec) {
+    return memoryDb.studentScores[sId] || null;
+  }
+  return mergeTwoStudentRecords(kvRec, d1Rec);
 }
 
+// 儲存單一學生記錄（主寫入 D1：每日 100,000 次、零 KV.put 消耗）
 async function saveSingleStudent(env, sId, rec) {
+  if (env && env.SCORES_DB) {
+    await env.SCORES_DB.prepare(`
+      INSERT INTO students (
+        student_id, class, seat, name,
+        unit_scores, unit_attempts, unit_last_time, unit_history, manual_units, last_updated
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(student_id) DO UPDATE SET
+        class = excluded.class,
+        seat = excluded.seat,
+        name = excluded.name,
+        unit_scores = excluded.unit_scores,
+        unit_attempts = excluded.unit_attempts,
+        unit_last_time = excluded.unit_last_time,
+        unit_history = excluded.unit_history,
+        manual_units = excluded.manual_units,
+        last_updated = excluded.last_updated
+    `).bind(
+      sId,
+      rec.class || "未知",
+      Number(rec.seat) || 0,
+      rec.name || "未知",
+      JSON.stringify(rec.unitScores || {}),
+      JSON.stringify(rec.unitAttempts || {}),
+      JSON.stringify(rec.unitLastTime || {}),
+      JSON.stringify(rec.unitHistory || {}),
+      JSON.stringify(rec.manualUnits || {}),
+      Number(rec.lastUpdated) || Date.now()
+    ).run();
+    return true;
+  }
+
   if (env && env.SCORES_KV) {
     const metadata = buildStudentMetadata(rec);
     await env.SCORES_KV.put(`STU:${sId}`, JSON.stringify(rec), { metadata });
     return true;
   }
+
   memoryDb.studentScores[sId] = rec;
   return false;
 }
@@ -166,10 +243,15 @@ async function listAllWithCursor(kv, prefix, limit = 1000) {
 }
 
 async function buildFullDashboardPayload(env) {
-  if (!(env && env.SCORES_KV)) {
+  const hasD1 = !!(env && env.SCORES_DB);
+  const hasKV = !!(env && env.SCORES_KV);
+
+  if (!hasD1 && !hasKV) {
     return {
       success: true,
       kvConnected: false,
+      d1Connected: false,
+      storageEngine: "memory",
       totalStudents: Object.keys(memoryDb.studentScores).length,
       totalLogins: memoryDb.loginLogs.length,
       studentScores: memoryDb.studentScores,
@@ -181,22 +263,30 @@ async function buildFullDashboardPayload(env) {
 
   const unitIds = ["unit-1-1", "unit-1-2", "unit-1-3", "unit-2-1", "unit-2-2", "unit-2-3", "unit-2-4", "unit-2-5"];
 
-  // 平行發出僅約 11 個 Subrequests，遠低於 Worker 免費版 50 subrequest 上限！
-  const [legacyStr, stuKeys, logListRes, ...qstatStrs] = await Promise.all([
-    env.SCORES_KV.get("CYBERCLOUD_MAIN_DB").catch(() => null),
-    listAllWithCursor(env.SCORES_KV, "STU:", 1000).catch(() => []),
-    env.SCORES_KV.list({ prefix: "LOG:", limit: 100 }).catch(() => ({ keys: [] })),
-    ...unitIds.map(uId => env.SCORES_KV.get(`QSTAT:${uId}`).catch(() => null))
+  const [
+    d1StuRes,
+    d1LogRes,
+    d1QstatRes,
+    legacyStr,
+    stuKeys,
+    logListRes,
+    ...qstatStrs
+  ] = await Promise.all([
+    hasD1 ? env.SCORES_DB.prepare("SELECT * FROM students").all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+    hasD1 ? env.SCORES_DB.prepare("SELECT student_id, class, seat, name, login_time, timestamp, ip FROM login_logs ORDER BY timestamp DESC LIMIT 100").all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+    hasD1 ? env.SCORES_DB.prepare("SELECT unit_id, stats_json FROM question_stats").all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+    hasKV ? env.SCORES_KV.get("CYBERCLOUD_MAIN_DB").catch(() => null) : Promise.resolve(null),
+    hasKV ? listAllWithCursor(env.SCORES_KV, "STU:", 1000).catch(() => []) : Promise.resolve([]),
+    hasKV ? env.SCORES_KV.list({ prefix: "LOG:", limit: 100 }).catch(() => ({ keys: [] })) : Promise.resolve({ keys: [] }),
+    ...unitIds.map(uId => (hasKV ? env.SCORES_KV.get(`QSTAT:${uId}`).catch(() => null) : Promise.resolve(null)))
   ]);
 
   let legacyDb = { studentScores: {}, questionStats: {}, loginLogs: [] };
   if (legacyStr) {
-    try {
-      legacyDb = JSON.parse(legacyStr);
-    } catch (e) {}
+    legacyDb = safeJsonParse(legacyStr, legacyDb);
   }
 
-  // 1. 合併所有學生：舊總檔為底 + 新獨立 Key Metadata 覆蓋合併
+  // 1. 合併所有學生：舊總檔為底 ➔ KV STU:* ➔ D1 即時主庫（零延遲、無損保留全部歷史）
   const mergedStudents = {};
   if (legacyDb.studentScores) {
     Object.keys(legacyDb.studentScores).forEach(sId => {
@@ -204,45 +294,63 @@ async function buildFullDashboardPayload(env) {
     });
   }
 
-  // 從 STU:* metadata 直接合併（0 額外 subrequests！）
-  stuKeys.forEach(k => {
+  (stuKeys || []).forEach(k => {
     const sId = k.name.replace(/^STU:/, "");
     if (k.metadata && typeof k.metadata === "object") {
       mergedStudents[sId] = mergeTwoStudentRecords(mergedStudents[sId], k.metadata);
     }
   });
 
-  // 2. 合併題目通過率
-  const mergedQStats = { ...(legacyDb.questionStats || {}) };
-  qstatStrs.forEach(str => {
-    if (!str) return;
-    try {
-      const obj = JSON.parse(str);
-      Object.keys(obj).forEach(qId => {
-        const prev = mergedQStats[qId] || { attempts: 0, correct: 0 };
-        const cur = obj[qId];
-        // 新分片紀錄獨立累積，直接加上或若已存在則使用較大值避免重複計算
-        mergedQStats[qId] = {
-          attempts: (prev.attempts || 0) + (cur.attempts || 0),
-          correct: (prev.correct || 0) + (cur.correct || 0),
-          passRate: "0%"
-        };
-        if (mergedQStats[qId].attempts > 0) {
-          mergedQStats[qId].passRate = Math.round((mergedQStats[qId].correct / mergedQStats[qId].attempts) * 100) + "%";
-        }
-      });
-    } catch (e) {}
+  ((d1StuRes && d1StuRes.results) || []).forEach(row => {
+    const parsed = parseD1StudentRow(row);
+    if (parsed && parsed.studentId) {
+      mergedStudents[parsed.studentId] = mergeTwoStudentRecords(mergedStudents[parsed.studentId], parsed);
+    }
   });
 
-  // 3. 合併登入日誌 (新獨立 LOG: key metadata + 舊日誌)
-  const newLogs = (logListRes.keys || [])
+  // 2. 合併題目通過率（舊總檔 ＋ KV 分片 ＋ D1 主庫）
+  const mergedQStats = { ...(legacyDb.questionStats || {}) };
+  const mergeStatObj = (obj) => {
+    if (!obj || typeof obj !== "object") return;
+    Object.keys(obj).forEach(qId => {
+      const prev = mergedQStats[qId] || { attempts: 0, correct: 0 };
+      const cur = obj[qId];
+      mergedQStats[qId] = {
+        attempts: (prev.attempts || 0) + (cur.attempts || 0),
+        correct: (prev.correct || 0) + (cur.correct || 0),
+        passRate: "0%"
+      };
+      if (mergedQStats[qId].attempts > 0) {
+        mergedQStats[qId].passRate = Math.round((mergedQStats[qId].correct / mergedQStats[qId].attempts) * 100) + "%";
+      }
+    });
+  };
+  (qstatStrs || []).forEach(str => mergeStatObj(safeJsonParse(str, null)));
+  ((d1QstatRes && d1QstatRes.results) || []).forEach(r => mergeStatObj(safeJsonParse(r.stats_json, null)));
+
+  // 3. 合併登入日誌（D1 最新 ＋ KV 歷史 ＋ 舊總檔，依 timestamp 降冪取前 100 筆）
+  const d1Logs = ((d1LogRes && d1LogRes.results) || []).map(r => ({
+    class: r.class || "未知",
+    seat: Number(r.seat) || 0,
+    name: r.name || "未知",
+    studentId: String(r.student_id),
+    loginTime: r.login_time || getTaiwanTimeStr(r.timestamp),
+    timestamp: Number(r.timestamp) || 0,
+    ip: r.ip || ""
+  }));
+  const kvLogs = ((logListRes && logListRes.keys) || [])
     .map(k => k.metadata)
     .filter(m => m && m.studentId);
-  const combinedLogs = [...newLogs, ...(legacyDb.loginLogs || [])].slice(0, 100);
+
+  const combinedLogs = [...d1Logs, ...kvLogs, ...(legacyDb.loginLogs || [])]
+    .sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))
+    .slice(0, 100);
 
   return {
     success: true,
     kvConnected: true,
+    d1Connected: hasD1,
+    storageEngine: hasD1 ? "D1+KV" : "KV",
     totalStudents: Object.keys(mergedStudents).length,
     totalLogins: combinedLogs.length,
     studentScores: mergedStudents,
@@ -304,42 +412,42 @@ export default {
           return new Response(JSON.stringify({ success: true, student: rec }), { headers: corsHeaders() });
         }
 
-        // 動作 A：記錄學生登入（寫入獨立 LOG Key，絕不互相覆寫，且不蓋掉該生既有成績）
+        // 動作 A：記錄學生登入（寫入 D1 login_logs，不耗 KV 額度、不蓋掉既有成績）
         if (action === "log_login" || path === "/api/auth/login") {
           const s = body.data || body;
           const sId = String(s.studentId || "unknown").trim();
           const nowTs = Date.now();
+          const loginTime = s.loginTime || getTaiwanTimeStr(nowTs);
           const logEntry = {
             class: s.class || "未知",
-            seat: s.seat || 0,
+            seat: Number(s.seat) || 0,
             name: s.name || "未知",
             studentId: sId,
-            loginTime: s.loginTime || getTaiwanTimeStr(nowTs),
+            loginTime,
             timestamp: nowTs,
             ip: clientIp
           };
 
-          if (env && env.SCORES_KV) {
-            const revTs = String(9999999999999 - nowTs).padStart(13, "0");
-            const rand = Math.random().toString(36).slice(2, 6);
-            await env.SCORES_KV.put(`LOG:${revTs}_${sId}_${rand}`, "1", {
-              metadata: logEntry,
-              expirationTtl: 60 * 60 * 24 * 60
-            });
+          if (env && env.SCORES_DB) {
+            await env.SCORES_DB.prepare(
+              "INSERT INTO login_logs (student_id, class, seat, name, login_time, timestamp, ip) VALUES (?, ?, ?, ?, ?, ?, ?)"
+            ).bind(sId, logEntry.class, logEntry.seat, logEntry.name, loginTime, nowTs, clientIp).run();
 
-            // 只有當獨立 STU:<id> 尚不存在時，才初始化學生紀錄（若舊總檔有則無損遷移過來）
-            const existingRaw = await env.SCORES_KV.get(`STU:${sId}`);
-            if (!existingRaw) {
+            const existsD1 = await env.SCORES_DB.prepare(
+              "SELECT student_id FROM students WHERE student_id = ?"
+            ).bind(sId).first();
+            if (!existsD1) {
               const baseRec = await getSingleStudent(env, sId);
               const initRec = baseRec || {
-                class: s.class || "未知",
-                seat: s.seat || 0,
-                name: s.name || "未知",
+                class: logEntry.class,
+                seat: logEntry.seat,
+                name: logEntry.name,
                 studentId: sId,
                 unitScores: {},
                 unitAttempts: {},
                 unitLastTime: {},
                 unitHistory: {},
+                manualUnits: {},
                 lastUpdated: nowTs
               };
               await saveSingleStudent(env, sId, initRec);
@@ -351,7 +459,7 @@ export default {
             }
           }
 
-          return new Response(JSON.stringify({ success: true, message: "登入日誌安全寫入成功" }), { headers: corsHeaders() });
+          return new Response(JSON.stringify({ success: true, storageEngine: env && env.SCORES_DB ? "D1" : "memory", message: "登入日誌安全寫入成功" }), { headers: corsHeaders() });
         }
 
         // 動作 B / B2：提交與更新單元成績 或 離線自動補傳救援
@@ -373,33 +481,36 @@ export default {
           if (!record) {
             record = {
               class: s.class || "未知",
-              seat: s.seat || 0,
+              seat: Number(s.seat) || 0,
               name: s.name || "未知",
               studentId: sId,
               unitScores: {},
               unitAttempts: {},
               unitLastTime: {},
               unitHistory: {},
+              manualUnits: {},
               lastUpdated: nowTs
             };
           } else {
             if (s.class) record.class = s.class;
-            if (s.seat) record.seat = s.seat;
+            if (s.seat) record.seat = Number(s.seat) || record.seat;
             if (s.name) record.name = s.name;
             if (!record.unitScores) record.unitScores = {};
             if (!record.unitAttempts) record.unitAttempts = {};
             if (!record.unitLastTime) record.unitLastTime = {};
             if (!record.unitHistory) record.unitHistory = {};
+            if (!record.manualUnits) record.manualUnits = {};
           }
 
           if (isRecovery) {
-            // 離線補傳救援：若雲端已經有更高或相等分數則合併歷史即可，否則補回分數
             const curCloud = record.unitScores[unitId];
-            if (curCloud === undefined || finalScore > curCloud) {
+            if (curCloud === undefined || finalScore > Number(curCloud)) {
               record.unitScores[unitId] = finalScore;
+              record.unitLastTime[unitId] = completedTimeStr;
+            } else if (!record.unitLastTime[unitId]) {
+              record.unitLastTime[unitId] = completedTimeStr;
             }
-            record.unitAttempts[unitId] = Math.max(record.unitAttempts[unitId] || 0, payload.attemptNumber || 1);
-            if (!record.unitLastTime[unitId]) record.unitLastTime[unitId] = completedTimeStr;
+            record.unitAttempts[unitId] = Math.max(record.unitAttempts[unitId] || 0, Number(payload.attemptNumber) || 1);
             if (Array.isArray(payload.unitHistory) && payload.unitHistory.length > 0) {
               const existingArr = Array.isArray(record.unitHistory[unitId]) ? record.unitHistory[unitId] : [];
               const map = new Map();
@@ -427,14 +538,16 @@ export default {
           }
           record.lastUpdated = nowTs;
 
-          const kvSaved = await saveSingleStudent(env, sId, record);
+          const saved = await saveSingleStudent(env, sId, record);
 
-          // 累計該單元每題通過率至獨立單元 Key (QSTAT:<unitId>)
+          // 累計該單元每題通過率至 D1 question_stats 表（不消耗 KV 寫入額度）
           const qList = payload.results || payload.questionResults;
-          if (!isRecovery && qList && Array.isArray(qList) && env && env.SCORES_KV) {
+          if (!isRecovery && qList && Array.isArray(qList) && env && env.SCORES_DB) {
             try {
-              const qRaw = await env.SCORES_KV.get(`QSTAT:${unitId}`);
-              const qObj = qRaw ? JSON.parse(qRaw) : {};
+              const row = await env.SCORES_DB.prepare(
+                "SELECT stats_json FROM question_stats WHERE unit_id = ?"
+              ).bind(unitId).first();
+              const qObj = row ? safeJsonParse(row.stats_json, {}) : {};
               qList.forEach(res => {
                 const qId = res.qId;
                 if (!qId) return;
@@ -443,14 +556,19 @@ export default {
                 if (res.correct) qObj[qId].correct++;
                 qObj[qId].passRate = Math.round((qObj[qId].correct / qObj[qId].attempts) * 100) + "%";
               });
-              await env.SCORES_KV.put(`QSTAT:${unitId}`, JSON.stringify(qObj));
+              await env.SCORES_DB.prepare(`
+                INSERT INTO question_stats (unit_id, stats_json, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(unit_id) DO UPDATE SET stats_json = excluded.stats_json, updated_at = excluded.updated_at
+              `).bind(unitId, JSON.stringify(qObj), nowTs).run();
             } catch (e) {}
           }
 
           return new Response(JSON.stringify({
             success: true,
-            kvSaved: kvSaved,
-            message: "成績、闖關次數與時間安全儲存成功（零衝突模式）",
+            kvSaved: saved,
+            d1Saved: !!(env && env.SCORES_DB && saved),
+            storageEngine: env && env.SCORES_DB ? "D1" : "KV",
+            message: "成績、闖關次數與時間安全儲存成功（D1 即時零上限模式）",
             studentScores: record
           }), { headers: corsHeaders() });
         }
@@ -466,33 +584,37 @@ export default {
 
           const nowTs = Date.now();
           const nowStr = getTaiwanTimeStr(nowTs);
-          let rec = await getSingleStudent(env, studentId);
+          let rec = await getSingleStudent(env, String(studentId));
           if (!rec) {
             rec = {
               class: (student && student.class) || payload.class || "未知",
-              seat: (student && student.seat) || payload.seat || 0,
+              seat: Number((student && student.seat) || payload.seat) || 0,
               name: (student && student.name) || payload.name || "未知",
-              studentId: studentId,
+              studentId: String(studentId),
               unitScores: {},
               unitAttempts: {},
               unitLastTime: {},
               unitHistory: {},
+              manualUnits: {},
               lastUpdated: nowTs
             };
           }
           rec.unitScores = rec.unitScores || {};
           rec.unitLastTime = rec.unitLastTime || {};
+          rec.manualUnits = rec.manualUnits || {};
           if (unitScores && typeof unitScores === "object") {
             Object.keys(unitScores).forEach(uId => {
               rec.unitScores[uId] = Number(unitScores[uId]);
+              rec.manualUnits[uId] = true;
               if (!rec.unitLastTime[uId]) rec.unitLastTime[uId] = nowStr + " (教師調整)";
             });
           } else if (unitId && newScore !== undefined) {
             rec.unitScores[unitId] = Number(newScore);
+            rec.manualUnits[unitId] = true;
             rec.unitLastTime[unitId] = nowStr + " (教師調整)";
           }
           rec.lastUpdated = nowTs;
-          await saveSingleStudent(env, studentId, rec);
+          await saveSingleStudent(env, String(studentId), rec);
           return new Response(JSON.stringify({ success: true, message: "成績已手動更新", student: rec }), { headers: corsHeaders() });
         }
 
@@ -511,15 +633,10 @@ export default {
         // 動作 G：刪除測試學生紀錄 (僅供測試驗證清理用)
         if (action === "delete_student") {
           const sId = (body.studentId || (body.data && body.data.studentId) || "").trim();
-          if (sId && env && env.SCORES_KV) {
-            await env.SCORES_KV.delete(`STU:${sId}`);
-            const logKeys = await env.SCORES_KV.list({ prefix: "LOG:", limit: 100 });
-            for (const lk of (logKeys.keys || [])) {
-              if (lk.name.includes(`_${sId}_`)) {
-                await env.SCORES_KV.delete(lk.name);
-              }
-            }
-            return new Response(JSON.stringify({ success: true, message: `已清除 ${sId}` }), { headers: corsHeaders() });
+          if (sId && env && env.SCORES_DB) {
+            await env.SCORES_DB.prepare("DELETE FROM students WHERE student_id = ?").bind(sId).run();
+            await env.SCORES_DB.prepare("DELETE FROM login_logs WHERE student_id = ?").bind(sId).run();
+            return new Response(JSON.stringify({ success: true, message: `已自 D1 清除測試資料 ${sId}` }), { headers: corsHeaders() });
           }
           return new Response(JSON.stringify({ success: true, message: "無須清除" }), { headers: corsHeaders() });
         }
