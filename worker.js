@@ -394,7 +394,7 @@ export default {
           const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("CYHS-TEACHER-PASS::" + pwd));
           const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 24);
           const validEnvPwd = env && env.ADMIN_PASSWORD ? String(env.ADMIN_PASSWORD).trim() : "";
-          if (hex === "d5c5cc4f727653784c15deb9" || (validEnvPwd && pwd === validEnvPwd)) {
+          if (hex === "68719f6b1e6927d069e68a7b" || (validEnvPwd && pwd === validEnvPwd)) {
             return new Response(JSON.stringify({ success: true, message: "驗證成功" }), { headers: corsHeaders() });
           }
           return new Response(JSON.stringify({ success: false, error: "密碼錯誤" }), { status: 401, headers: corsHeaders() });
