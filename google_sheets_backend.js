@@ -26,7 +26,9 @@ function doPost(e) {
     // 0. 教師後台密碼驗證
     if (action === "verify_admin") {
       var pwd = String(json.password || "").trim();
-      if (pwd === "teacher115" || pwd === "admin") {
+      var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, "CYHS-TEACHER-PASS::" + pwd, Utilities.Charset.UTF_8);
+      var hex = digest.map(function(b) { return ("0" + ((b < 0 ? b + 256 : b)).toString(16)).slice(-2); }).join("").slice(0, 24);
+      if (hex === "d5c5cc4f727653784c15deb9") {
         return responseJSON({ success: true, message: "驗證成功" });
       }
       return responseJSON({ success: false, error: "密碼錯誤" });
