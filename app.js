@@ -1681,41 +1681,24 @@ window.copyShareableClassUrl = function() {
 // 教師後台管理 (查詢、篩選、手動更新、匯出匯入)
 // =========================================================================
 async function openTeacherAuthModal() {
-  const pwd = prompt('請輸入教師管理後台密碼：');
+  if (window.CYHS_TEACHER_AUTH && window.CYHS_TEACHER_AUTH.isLoggedIn()) {
+    showScreen('adminScreen');
+    renderTeacherDashboard();
+    return;
+  }
+  const pwd = prompt('請輸入全校統一教師管理密碼：');
   if (pwd === null) return;
   const trimmed = pwd.trim();
   if (!trimmed) {
     alert('請輸入密碼！');
     return;
   }
-  if (appState.cfWorkerUrl) {
-    try {
-      const res = await fetch(appState.cfWorkerUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'verify_admin', password: trimmed })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
-        showScreen('adminScreen');
-        renderTeacherDashboard();
-        return;
-      }
-      if (res.status === 401) {
-        alert('密碼錯誤！');
-        return;
-      }
-    } catch (e) {
-      console.warn('雲端密碼驗證連線失敗，採用離線驗證:', e);
-    }
-  }
-  // 本機備援驗證 (確保無網路時仍可管理)
-  if (trimmed === 'teacher115' || trimmed === 'admin') {
+  if (window.CYHS_TEACHER_AUTH && window.CYHS_TEACHER_AUTH.login(trimmed)) {
     showScreen('adminScreen');
     renderTeacherDashboard();
     return;
   }
-  alert('密碼錯誤！');
+  alert('密碼錯誤！請確認是否輸入最新全校統一教師密碼。');
 }
 
 function renderTeacherDashboard(skipPing = false) {
