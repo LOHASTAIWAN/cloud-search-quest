@@ -13,7 +13,7 @@ const STAGE_PASS_SCORE = 66; // 單關達 66 分（答對 2 題以上）即過�
 const STORAGE_KEY_RECORDS = 'SHEETMASTER_RECORDS_V1';
 const STORAGE_KEY_SESSION = 'SHEETMASTER_SESSION_V1';
 const STORAGE_KEY_TEACHER_AUTH = 'SHEETMASTER_TEACHER_AUTH_V1';
-const ADMIN_PASSCODE = 'cyhs116admin';
+// 已改由全校共用 cyhs-teacher-auth/teacher-auth.js 統一驗證（不含明文密碼）
 const DEFAULT_CF_WORKER_URL = 'https://cybercloud-backend.fruit-a1-english.workers.dev';
 
 // 序列化的雲端寫入排程佇列（徹底根除連按「前進下一關」造成的 Cloudflare KV 併發覆寫吃分！）
@@ -2508,7 +2508,7 @@ window.copyOverallReceipt = function() {
 };
 
 function isTeacherLoggedIn() {
-  return localStorage.getItem(STORAGE_KEY_TEACHER_AUTH) === '1';
+  return Boolean(window.CYHS_TEACHER_AUTH && window.CYHS_TEACHER_AUTH.isLoggedIn());
 }
 
 function stopAdminAutoRefresh() {
@@ -2556,6 +2556,7 @@ window.exitAdminPortal = function() {
 window.logoutTeacherAdmin = function() {
   if (!confirm('確定要登出教師後台？（下次進入需重新輸入隱藏密碼）')) return;
   localStorage.removeItem(STORAGE_KEY_TEACHER_AUTH);
+  if (window.CYHS_TEACHER_AUTH) window.CYHS_TEACHER_AUTH.logout();
   if (appState.currentStudent && appState.currentStudent.isTeacherDemo) {
     appState.currentStudent = null;
     sessionStorage.removeItem(STORAGE_KEY_SESSION);
@@ -2601,10 +2602,11 @@ window.submitTeacherLogin = async function() {
   const inp = document.getElementById('adminPwdInput');
   const err = document.getElementById('adminLoginError');
   const pwd = (inp ? inp.value : '').trim();
-  if (pwd !== ADMIN_PASSCODE) {
+  const ok = Boolean(window.CYHS_TEACHER_AUTH && window.CYHS_TEACHER_AUTH.login(pwd));
+  if (!ok) {
     sfx.wrong();
     if (err) {
-      err.textContent = '❌ 教師管理密碼錯誤，請重新確認。';
+      err.textContent = '❌ 教師管理密碼錯誤，請確認全校統一教師密碼。';
       err.classList.remove('hidden');
     }
     return;
